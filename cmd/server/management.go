@@ -2,11 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -345,15 +347,22 @@ func (a *app) deleteKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project_id")
-	kbID := r.URL.Query().Get("knowledge_base_id")
-	projectOnly := r.URL.Query().Get("project_only") == "true"
-	status := r.URL.Query().Get("status")
-	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	queryParams := r.URL.Query()
+	projectID := queryParams.Get("project_id")
+	kbID := queryParams.Get("knowledge_base_id")
+	projectOnly := queryParams.Get("project_only") == "true"
+	status := queryParams.Get("status")
+	tag := strings.TrimSpace(queryParams.Get("tag"))
+	view := queryParams.Get("view")
 	if projectID == "" {
 		writeError(w, 400, "project_id is required")
 		return
 	}
+	if view != "" && view != "full" && view != "light" {
+		writeError(w, 400, "view must be full or light")
+		return
+	}
+	light := view == "light"
 	if !a.projectExists(w, r, projectID) {
 		return
 	}
@@ -371,40 +380,86 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 	if kbID != "" && !a.sharedKnowledgeBaseExists(w, r, kbID) {
 		return
 	}
-	query := `SELECT m.id,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.content,m.category,m.status,m.created_at,m.updated_at,COALESCE((SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag)), '[]') FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status=? AND (m.project_id=? OR m.knowledge_base_id IS NOT NULL)`
+	limit := 200
+	paginated := false
+	if rawLimit := queryParams.Get("limit"); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 1 || parsed > 200 {
+			writeError(w, 400, "limit must be between 1 and 200")
+			return
+		}
+		limit = parsed
+		paginated = true
+	}
+	cursorUpdatedAt, cursorID := "", ""
+	if cursor := queryParams.Get("cursor"); cursor != "" {
+		var err error
+		cursorUpdatedAt, cursorID, err = decodeMemoryCursor(cursor)
+		if err != nil {
+			writeError(w, 400, "invalid cursor")
+			return
+		}
+		paginated = true
+	}
+	columns := `SELECT m.id,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.summary,`
+	if light {
+		columns += `CASE WHEN m.summary='' THEN substr(m.content,1,201) ELSE '' END,`
+	} else {
+		columns += `m.content,`
+	}
+	columns += `m.category,m.status,m.created_at,m.updated_at,COALESCE((SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag)), '[]') FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status=? AND (m.project_id=? OR m.knowledge_base_id IS NOT NULL)`
 	if projectOnly {
-		query = strings.Replace(query, `(m.project_id=? OR m.knowledge_base_id IS NOT NULL)`, `m.project_id=?`, 1)
+		columns = strings.Replace(columns, `(m.project_id=? OR m.knowledge_base_id IS NOT NULL)`, `m.project_id=?`, 1)
 	}
 	args := []any{status, projectID}
 	if kbID != "" {
-		query += ` AND m.knowledge_base_id=?`
+		columns += ` AND m.knowledge_base_id=?`
 		args = append(args, kbID)
 	}
 	if tag != "" {
-		query += ` AND EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?)`
+		columns += ` AND EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?)`
 		args = append(args, tag)
 	}
-	query += ` ORDER BY m.updated_at DESC LIMIT 200`
-	rows, err := a.db.QueryContext(r.Context(), query, args...)
+	if cursorID != "" {
+		columns += ` AND (m.updated_at<? OR (m.updated_at=? AND m.id<?))`
+		args = append(args, cursorUpdatedAt, cursorUpdatedAt, cursorID)
+	}
+	columns += ` ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := a.db.QueryContext(r.Context(), columns, args...)
 	if err != nil {
 		writeError(w, 500, "database error")
 		return
 	}
 	defer rows.Close()
 	items := []map[string]any{}
+	lastUpdatedAt, lastID := "", ""
 	for rows.Next() {
-		var id, project, kb, kbName, kbKind, title, content, category, state, created, updated, tagsJSON string
-		if err := rows.Scan(&id, &project, &kb, &kbName, &kbKind, &title, &content, &category, &state, &created, &updated, &tagsJSON); err != nil {
+		var id, project, kb, kbName, kbKind, title, summary, bodyOrExcerpt, category, state, created, updated, tagsJSON string
+		if err := rows.Scan(&id, &project, &kb, &kbName, &kbKind, &title, &summary, &bodyOrExcerpt, &category, &state, &created, &updated, &tagsJSON); err != nil {
 			writeError(w, 500, "database error")
 			return
 		}
-		items = append(items, map[string]any{"id": id, "project_id": project, "knowledge_base_id": kb, "knowledge_base_name": kbName, "knowledge_base_type": kbKind, "title": title, "content": content, "category": category, "status": state, "created_at": created, "updated_at": updated, "tags": json.RawMessage(tagsJSON)})
+		item := map[string]any{"id": id, "project_id": project, "knowledge_base_id": kb, "knowledge_base_name": kbName, "knowledge_base_type": kbKind, "title": title, "summary": summary, "category": category, "status": state, "created_at": created, "updated_at": updated, "tags": json.RawMessage(tagsJSON)}
+		if light {
+			if summary == "" {
+				item["excerpt"] = memoryPreview(bodyOrExcerpt)
+			}
+		} else {
+			item["content"] = bodyOrExcerpt
+		}
+		items = append(items, item)
+		lastUpdatedAt, lastID = updated, id
 	}
 	if rows.Err() != nil {
 		writeError(w, 500, "database error")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"memories": items})
+	response := map[string]any{"memories": items}
+	if paginated && len(items) == limit {
+		response["next_cursor"] = encodeMemoryCursor(lastUpdatedAt, lastID)
+	}
+	writeJSON(w, 200, response)
 }
 func (a *app) listProjectMemories(w http.ResponseWriter, r *http.Request) {
 	r.URL.RawQuery = "project_id=" + r.PathValue("id") + "&" + r.URL.RawQuery
@@ -415,13 +470,13 @@ func (a *app) getMemory(w http.ResponseWriter, r *http.Request) {
 	if !a.memoryAccessible(w, r, r.PathValue("id"), projectID) {
 		return
 	}
-	var project, kb, kbName, kbKind, title, content, category, state, created, updated string
-	err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.content,m.category,m.status,m.created_at,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.id=?`, r.PathValue("id")).Scan(&project, &kb, &kbName, &kbKind, &title, &content, &category, &state, &created, &updated)
+	var project, kb, kbName, kbKind, title, content, summary, category, state, created, updated string
+	err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.content,m.summary,m.category,m.status,m.created_at,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.id=?`, r.PathValue("id")).Scan(&project, &kb, &kbName, &kbKind, &title, &content, &summary, &category, &state, &created, &updated)
 	if err != nil {
 		writeError(w, 404, "memory not found")
 		return
 	}
-	item := map[string]any{"id": r.PathValue("id"), "project_id": project, "knowledge_base_id": kb, "knowledge_base_name": kbName, "knowledge_base_type": kbKind, "title": title, "content": content, "category": category, "status": state, "created_at": created, "updated_at": updated, "tags": a.memoryTags(r, r.PathValue("id"))}
+	item := map[string]any{"id": r.PathValue("id"), "project_id": project, "knowledge_base_id": kb, "knowledge_base_name": kbName, "knowledge_base_type": kbKind, "title": title, "content": content, "summary": summary, "category": category, "status": state, "created_at": created, "updated_at": updated, "tags": a.memoryTags(r, r.PathValue("id"))}
 	writeJSON(w, 200, item)
 }
 func (a *app) memoryAccessible(w http.ResponseWriter, r *http.Request, memoryID, projectID string) bool {
@@ -515,13 +570,14 @@ func (a *app) updateMemory(w http.ResponseWriter, r *http.Request) {
 		ProjectID string    `json:"project_id"`
 		Title     *string   `json:"title"`
 		Content   *string   `json:"content"`
+		Summary   *string   `json:"summary"`
 		Category  *string   `json:"category"`
 		Tags      *[]string `json:"tags"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Content == nil && req.Category == nil && req.Tags == nil {
+	if req.Title == nil && req.Content == nil && req.Summary == nil && req.Category == nil && req.Tags == nil {
 		writeError(w, 400, "at least one field is required")
 		return
 	}
@@ -539,8 +595,8 @@ func (a *app) updateMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "memory not found")
 		return
 	}
-	var title, content, category string
-	if err = tx.QueryRowContext(r.Context(), `SELECT title,content,category FROM memories WHERE id=?`, id).Scan(&title, &content, &category); err != nil {
+	var title, content, summary, category string
+	if err = tx.QueryRowContext(r.Context(), `SELECT title,content,summary,category FROM memories WHERE id=?`, id).Scan(&title, &content, &summary, &category); err != nil {
 		writeError(w, 404, "memory not found")
 		return
 	}
@@ -550,6 +606,13 @@ func (a *app) updateMemory(w http.ResponseWriter, r *http.Request) {
 	if req.Content != nil {
 		content = strings.TrimSpace(*req.Content)
 	}
+	if req.Summary != nil {
+		summary = strings.TrimSpace(*req.Summary)
+	} else if req.Content != nil {
+		// A summary describes the body it was written for. Replacing the body
+		// without a new summary must not leave a stale summary behind.
+		summary = ""
+	}
 	if req.Category != nil {
 		category = strings.TrimSpace(*req.Category)
 	}
@@ -557,8 +620,12 @@ func (a *app) updateMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, fmt.Sprintf("title and content are required (title <= 300, content <= %d bytes)", maxMemoryContentBytes))
 		return
 	}
+	if len(summary) > maxMemorySummaryBytes {
+		writeError(w, 400, fmt.Sprintf("summary must be <= %d bytes", maxMemorySummaryBytes))
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(r.Context(), `UPDATE memories SET title=?,content=?,category=?,updated_at=? WHERE id=?`, title, content, category, now, id); err != nil {
+	if _, err = tx.ExecContext(r.Context(), `UPDATE memories SET title=?,content=?,summary=?,category=?,updated_at=? WHERE id=?`, title, content, summary, category, now, id); err != nil {
 		writeError(w, 500, "could not update memory")
 		return
 	}
@@ -821,4 +888,22 @@ func (a *app) memoryHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"revisions": items})
+}
+
+// encodeMemoryCursor carries the last stable sort key of a lightweight list
+// page. It is opaque to clients and only meaningful to listMemories.
+func encodeMemoryCursor(updatedAt, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(updatedAt + "\n" + id))
+}
+
+func decodeMemoryCursor(cursor string) (string, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "", "", err
+	}
+	updatedAt, id, found := strings.Cut(string(decoded), "\n")
+	if !found || updatedAt == "" || id == "" {
+		return "", "", errors.New("invalid cursor")
+	}
+	return updatedAt, id, nil
 }

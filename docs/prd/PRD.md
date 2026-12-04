@@ -323,6 +323,7 @@ V1.0 提供以下默认分类。
 | Project ID | 所属项目           |
 | Title      | 记忆标题           |
 | Content    | 记忆正文           |
+| Summary    | 可选概要，由 Agent 编写 |
 | Category   | 分类             |
 | Tags       | 可选标签           |
 | Source     | Codex、Pi 或 Web |
@@ -546,6 +547,7 @@ MCP 是 MemDock 的第二种接入方式。
 memory_search
 memory_save
 memory_list
+memory_get
 memory_update
 memory_delete
 project_info

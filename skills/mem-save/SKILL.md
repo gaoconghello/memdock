@@ -7,8 +7,8 @@ description: Save a user-requested memory to MemDock after explicit confirmation
 
 仅当用户明确要求保存某项内容时使用。普通开发任务中禁止调用。脚本会展示写入内容并要求交互终端输入 `y` 后执行。Secure 模式需在 `MEMDOCK_WRITE_SECRET` 中配置共享密钥；该密钥可读写所有项目，不存在独立审批或项目 ACL。
 
-1. 提取用户指定的内容并拟定标题和正文；内容不明确时先询问，不要自行保存整个对话。
-2. 可根据内容建议标签，调用 `scripts/mem-save.sh TITLE CONTENT [TAGS_CSV]`。需在交互终端输入 `y` 后写入。
+1. 提取用户指定的内容并拟定标题、正文和一两句概要（可选）；概要由 Agent 编写，服务端不调用模型生成。内容不明确时先询问，不要自行保存整个对话。
+2. 可根据内容建议标签，调用 `scripts/mem-save.sh TITLE CONTENT [TAGS_CSV]`。需要写入概要时为该次调用设置 `MEMDOCK_SUMMARY`（不超过 500 字节）；未设置则不保存概要。需在交互终端输入 `y` 后写入。直接调用 MCP `memory_save` 时，可将概要作为可选 `summary` 参数传入。
 3. “保存到 MemDock”表示使用 MemDock 服务，默认保存为当前项目记忆。只有用户明确指定目标项目，例如“保存到 memdock 项目”，才按显式项目选择处理。仅在用户明确指定共享库时设置 `MEMDOCK_KNOWLEDGE_BASE_ID`。仅在明确指定时设置 `MEMDOCK_PROJECT_ID` 选择项目。
 4. 报告服务返回结果。不要在日志或回复中输出访问凭据。
 

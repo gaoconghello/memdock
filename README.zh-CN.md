@@ -13,7 +13,7 @@ MemDock 是面向 Coding Agent 的共享长期记忆服务，提供 Go/SQLite AP
 - **支持中文的全文检索**：SQLite FTS5 `trigram` 分词器加关键词回退，覆盖中文短语、中英文混合查询和技术缩写；BM25 相关性排序、分类/标签筛选，默认限定当前项目，默认仅返回前 5 条，避免污染 Agent 上下文。
 - **项目记忆与共享库**：项目记忆直接归属项目，无需创建或选择项目库；共享库只存放跨项目共享记忆，可保留多个。
 - **写入由用户驱动**：服务端不自动总结会话——保存/更新/删除均由用户明确触发，Agent 只决定何时回忆（“用户决定记住什么，Agent 决定什么时候需要回忆”）。
-- **三种接入方式**：REST API（`/api/v1`）、MCP Streamable HTTP（`/mcp`，工具：`memory_search`、`memory_save`、`memory_list`、`memory_update`、`memory_delete`、`project_info`）、Codex/Pi Agent Skill（`mem-save`、`mem-search`）。
+- **三种接入方式**：REST API（`/api/v1`）、MCP Streamable HTTP（`/mcp`，工具：`memory_search`、`memory_save`、`memory_list`、`memory_get`、`memory_update`、`memory_delete`、`project_info`）、Codex/Pi Agent Skill（`mem-save`、`mem-search`）。
 - **Web 管理界面**：首页概览、项目管理（重命名、绑定/解绑仓库、合并、删除）、记忆管理（搜索、筛选、编辑、删除/恢复）、系统状态。
 - **两种安全模式**：`private` 面向可信网络，读取免认证、API/MCP 写入使用共享密钥；`secure` 强制 HTTPS，并对除健康检查外的所有请求使用同一密钥认证。
 - **轻量单体部署**：单个 Go 二进制 + SQLite，无外部数据库、无 Embedding/AI 模型服务；Docker/Compose 持久化部署，内置健康检查与备份恢复。
@@ -209,6 +209,8 @@ export MEMDOCK_URL=https://memdock.example
 ### MCP 客户端配置
 
 把 MCP 客户端指向同一服务的 Streamable HTTP 端点 `/mcp`。客户端侧无需安装任何东西——MemDock 服务本身即 MCP server。Secure 模式须在所有请求中通过 `X-MemDock-Write-Secret` 发送共享密钥；Private 模式仅写操作需要该请求头。
+
+`memory_search` 和 `memory_list` 默认只返回轻量元数据（ID、标题、概要、来源、标签），不返回完整正文；搜索附带命中附近的有界片段，列表仅为无概要的旧记录附带有界 `excerpt`。`memory_list` 默认 20 条，支持 `limit`（最大 50）和把响应中的 `next_cursor` 作为 `cursor` 翻页。需要完整正文时用 `memory_get` 传入 `project_id` 和 `id`。`memory_save` 与 `memory_update` 支持可选的 Agent 编写概要 `summary`（不超过 500 字节）；更新正文但未提供概要时会清空旧概要。
 
 Pi：
 

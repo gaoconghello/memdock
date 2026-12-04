@@ -9,6 +9,7 @@ if [ ! -t 0 ]; then echo "mem-save requires an interactive terminal for explicit
 
 title=$1
 content=$2
+summary=${MEMDOCK_SUMMARY:-}
 tags_json=$(jq -cn --arg tags "${3:-}" 'if $tags=="" then [] else $tags|split(",") end')
 repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
 if [ -n "$repo" ]; then
@@ -85,7 +86,7 @@ else
   target_name=$project_name
   target_id='(new project)'
 fi
-printf 'Directory: %s\nTarget project: %s\nProject ID: %s\nMemory target: %s\nTitle: %s\nContent:\n%s\nTags: %s\n' "$binding_path" "$target_name" "$target_id" "${MEMDOCK_KNOWLEDGE_BASE_ID:-(current project)}" "$title" "$content" "$tags_json" >&2
+printf 'Directory: %s\nTarget project: %s\nProject ID: %s\nMemory target: %s\nTitle: %s\nSummary: %s\nContent:\n%s\nTags: %s\n' "$binding_path" "$target_name" "$target_id" "${MEMDOCK_KNOWLEDGE_BASE_ID:-(current project)}" "$title" "${summary:-(none)}" "$content" "$tags_json" >&2
 if [ -t 0 ]; then
   printf 'Save this memory? Type y to confirm: ' >&2
   IFS= read -r answer
@@ -103,5 +104,5 @@ if [ -z "${MEMDOCK_PROJECT_ID:-}" ]; then
   printf '%s' "$project_id" > "$binding_file"
 fi
 kb=${MEMDOCK_KNOWLEDGE_BASE_ID:-}
-payload=$(jq -nc --arg project_id "$project_id" --arg knowledge_base_id "$kb" --arg title "$title" --arg content "$content" --argjson tags "$tags_json" '{project_id:$project_id,title:$title,content:$content,tags:$tags} + (if $knowledge_base_id=="" then {} else {knowledge_base_id:$knowledge_base_id} end)')
+payload=$(jq -nc --arg project_id "$project_id" --arg knowledge_base_id "$kb" --arg title "$title" --arg content "$content" --arg summary "$summary" --argjson tags "$tags_json" '{project_id:$project_id,title:$title,content:$content,tags:$tags} + (if $knowledge_base_id=="" then {} else {knowledge_base_id:$knowledge_base_id} end) + (if $summary=="" then {} else {summary:$summary} end)')
 printf '%s' "$payload" | curl -fsS -H "X-MemDock-Write-Secret: $MEMDOCK_WRITE_SECRET" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/memories"

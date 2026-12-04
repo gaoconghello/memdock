@@ -13,7 +13,7 @@ MemDock is a shared long-term memory service for coding agents. It provides a Go
 - **Full-text search tuned for Chinese**: SQLite FTS5 `trigram` tokenizer with keyword fallback handles Chinese phrases, mixed Chinese/English queries, and technical abbreviations; BM25 ranking, category/tag filters, project-scoped by default, and a small default result set (top 5) to avoid polluting the agent's context.
 - **Project memories and shared libraries**: project memories belong directly to their project, with no project library to create or select; shared libraries hold only cross-project memory, and multiple shared libraries are supported.
 - **User-driven writes**: the server never summarizes sessions on its own — save/update/delete are triggered explicitly by the user; agents only decide when to recall ("Users decide what to remember; agents decide when to recall").
-- **Three access channels**: REST API under `/api/v1`, MCP Streamable HTTP at `/mcp` (memory tools plus `project_list`, `project_lookup`, `project_resolve`, and `project_info`), and Codex/Pi Agent Skills (`mem-save`, `mem-search`).
+- **Three access channels**: REST API under `/api/v1`, MCP Streamable HTTP at `/mcp` (memory tools including `memory_search`, `memory_save`, `memory_list`, and `memory_get`, plus `project_list`, `project_lookup`, `project_resolve`, and `project_info`), and Codex/Pi Agent Skills (`mem-save`, `mem-search`).
 - **Web management UI**: dashboard, project management (rename, bind/unbind repositories, merge, delete), memory management (search, filter, edit, delete/restore), and system status.
 - **Two security modes**: `private` for trusted networks with unauthenticated reads and shared-secret API/MCP writes; `secure` requires HTTPS and the shared secret for all requests except health checks.
 - **Lightweight single-service deployment**: one Go binary + SQLite, no external database, no embedding/AI model service; Docker/Compose with persistent volume, health check, and built-in backup/restore.
@@ -205,6 +205,8 @@ Health check: `GET /healthz`; management UI: `/`; MCP: `/mcp`. Secure requires `
 ### MCP client configuration
 
 Point the MCP client at the Streamable HTTP endpoint `/mcp` on the same server. Nothing needs to be installed client-side — the MemDock server itself is the MCP server. Private reads need no credential; API/MCP writes require `X-MemDock-Write-Secret`. Secure mode requires that header for every route except `/healthz`.
+
+`memory_search` and `memory_list` return lightweight metadata (ID, title, summary, source, tags) instead of full content; search adds a bounded snippet around the match, and list adds an `excerpt` only for older memories without a summary. `memory_list` defaults to 20 items and accepts `limit` (maximum 50) plus the returned `next_cursor` as `cursor`. Call `memory_get` with `project_id` and `id` to read the full content and summary. `memory_save` and `memory_update` accept an optional agent-written `summary` (up to 500 bytes); changing content without a new summary clears the old one.
 
 For project identification, the client determines its own Git remote and calls `project_lookup` with `repository` (or an existing `project_id`). Verify the project ID against the current directory binding or explicit user selection; do not guess from names. Private mode reads are unauthenticated and writes require the shared secret. Secure mode requires the same shared secret on all requests.
 

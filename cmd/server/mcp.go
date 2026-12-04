@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -84,10 +85,11 @@ func mcpTools() []map[string]any {
 	lookupProjectID := map[string]any{"type": "string", "description": "Verified project ID. Use the current directory binding or project_lookup with the Git remote. For an explicitly named project, use project_list to find its ID."}
 	sharedLibraryID := map[string]any{"type": "string", "description": "Shared library ID returned by knowledge_base_list. If the user gives a library name, discover and call knowledge_base_list, then use the ID of the exact name match."}
 	return []map[string]any{
-		{"name": "memory_search", "description": "Required: project_id (verified MemDock ID, not a project name, repository URL, or path) and query (search keywords). Use a verified directory binding, or pass the client Git remote to project_lookup as repository and use the returned project_id. For a project explicitly named by the user, find its ID with project_list and ask the user to choose if ambiguous. Search active memories by title and content. By default, search that project and all shared libraries. To search only a named shared library, discover and call knowledge_base_list, match the name, and pass its ID as knowledge_base_id. A valid project_id is still required. If multiple libraries match, ask the user to choose.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "query": str, "knowledge_base_id": sharedLibraryID, "tag": str, "limit": map[string]any{"type": "integer"}}, "project_id", "query")},
-		{"name": "memory_save", "description": "Save only after the client verifies project_id against the current directory binding or an explicit user selection; A request to save to MemDock refers to the service unless the user explicitly names a target project. Apply this rule with or without Git. For an unbound folder without a Git remote, use its basename as the default for new project creation after user confirmation. Never guess a project from project_list or a name. Omit knowledge_base_id to save a project memory. Use knowledge_base_list to find the ID of the shared library named by the user. For a request to save to both destinations, resolve both first, then make two separate calls. The server cannot inspect the client directory.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "knowledge_base_id": sharedLibraryID, "title": str, "content": str, "category": str, "tags": map[string]any{"type": "array", "items": str}}, "project_id", "title", "content")},
-		{"name": "memory_list", "description": "Required: project_id (verified MemDock ID from the current directory binding, project_lookup, or explicit user selection). List memories without a keyword query. By default, list the selected project and all shared libraries. For a named shared library, discover and call knowledge_base_list, match the name, and pass its ID as knowledge_base_id. A valid project_id is still required.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "knowledge_base_id": sharedLibraryID, "status": str, "tag": str}, "project_id")},
-		{"name": "memory_update", "description": "Update a memory by ID.", "inputSchema": obj(map[string]any{"id": str, "project_id": str, "title": str, "content": str, "category": str, "tags": map[string]any{"type": "array", "items": str}}, "id", "project_id")},
+		{"name": "memory_search", "description": "Required: project_id (verified MemDock ID, not a project name, repository URL, or path) and query (search keywords). Use a verified directory binding, or pass the client Git remote to project_lookup as repository and use the returned project_id. For a project explicitly named by the user, find its ID with project_list and ask the user to choose if ambiguous. Search active memories by title and content. By default, search that project and all shared libraries. To search only a named shared library, discover and call knowledge_base_list, match the name, and pass its ID as knowledge_base_id. A valid project_id is still required. If multiple libraries match, ask the user to choose. Results are lightweight: id, title, summary, source, and a short snippet around the match; full content is not returned. Call memory_get to read one result in full.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "query": str, "knowledge_base_id": sharedLibraryID, "tag": str, "limit": map[string]any{"type": "integer"}}, "project_id", "query")},
+		{"name": "memory_save", "description": "Save only after the client verifies project_id against the current directory binding or an explicit user selection; A request to save to MemDock refers to the service unless the user explicitly names a target project. Apply this rule with or without Git. For an unbound folder without a Git remote, use its basename as the default for new project creation after user confirmation. Never guess a project from project_list or a name. Omit knowledge_base_id to save a project memory. Use knowledge_base_list to find the ID of the shared library named by the user. For a request to save to both destinations, resolve both first, then make two separate calls. The server cannot inspect the client directory. Optionally provide summary: one or two sentences written by the agent; the server never generates it.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "knowledge_base_id": sharedLibraryID, "title": str, "content": str, "summary": map[string]any{"type": "string", "description": "Optional one or two sentence summary (<= 500 bytes) of the content, supplied by the agent."}, "category": str, "tags": map[string]any{"type": "array", "items": str}}, "project_id", "title", "content")},
+		{"name": "memory_list", "description": "Required: project_id (verified MemDock ID from the current directory binding, project_lookup, or explicit user selection). List memories without a keyword query. By default, list the selected project and all shared libraries. For a named shared library, discover and call knowledge_base_list, match the name, and pass its ID as knowledge_base_id. A valid project_id is still required. Returns lightweight metadata (id, title, summary, source, tags) without full content. limit defaults to 20 and must be <= 50. When summary is empty, excerpt is a short preview of the body. Pass next_cursor from the response as cursor to fetch the next page. Call memory_get for full content.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "knowledge_base_id": sharedLibraryID, "status": str, "tag": str, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Page size, default 20, maximum 50."}, "cursor": map[string]any{"type": "string", "description": "next_cursor from the previous page."}}, "project_id")},
+		{"name": "memory_get", "description": "Get one memory by ID, including its full content and summary. Requires the verified project_id. Returns 404 when the memory belongs to another project; shared library memories are visible to every project.", "inputSchema": obj(map[string]any{"project_id": lookupProjectID, "id": str}, "project_id", "id")},
+		{"name": "memory_update", "description": "Update a memory by ID. Changing content without providing summary clears the old summary; changing other fields keeps it. Pass summary explicitly to set or clear the agent-written summary.", "inputSchema": obj(map[string]any{"id": str, "project_id": str, "title": str, "content": str, "summary": map[string]any{"type": "string", "description": "Optional one or two sentence summary (<= 500 bytes); an empty string clears it."}, "category": str, "tags": map[string]any{"type": "array", "items": str}}, "id", "project_id")},
 		{"name": "memory_delete", "description": "Soft-delete or restore a memory.", "inputSchema": obj(map[string]any{"id": str, "project_id": str, "action": map[string]any{"type": "string", "enum": []string{"delete", "restore"}}}, "id", "project_id", "action")},
 		{"name": "project_repository_update", "description": "Only on explicit user request, replace a repository binding within the verified project. Use project_info to obtain the exact current repository key and provide the new Git remote URL. Does not change memories. Fails if the new repository is already bound.", "inputSchema": obj(props("project_id", "repository", "new_repository"), "project_id", "repository", "new_repository")},
 		{"name": "project_repository_delete", "description": "Only on explicit user request, remove one repository binding from the verified project. Use the exact repository key from project_info. Does not delete the project or any memories.", "inputSchema": obj(props("project_id", "repository"), "project_id", "repository")},
@@ -108,9 +110,10 @@ func validateMCPArguments(name string, args map[string]json.RawMessage) error {
 	str := func(required bool) mcpArgumentSpec { return mcpArgumentSpec{kind: "string", required: required} }
 	schemas := map[string]map[string]mcpArgumentSpec{
 		"memory_search":             {"project_id": str(true), "query": str(true), "knowledge_base_id": str(false), "tag": str(false), "limit": {kind: "integer"}},
-		"memory_save":               {"project_id": str(true), "knowledge_base_id": str(false), "title": str(true), "content": str(true), "category": str(false), "tags": {kind: "string_array"}},
-		"memory_list":               {"project_id": str(true), "knowledge_base_id": str(false), "status": str(false), "tag": str(false)},
-		"memory_update":             {"id": str(true), "project_id": str(true), "title": str(false), "content": str(false), "category": str(false), "tags": {kind: "string_array"}},
+		"memory_save":               {"project_id": str(true), "knowledge_base_id": str(false), "title": str(true), "content": str(true), "summary": str(false), "category": str(false), "tags": {kind: "string_array"}},
+		"memory_list":               {"project_id": str(true), "knowledge_base_id": str(false), "status": str(false), "tag": str(false), "limit": {kind: "integer"}, "cursor": str(false)},
+		"memory_get":                {"id": str(true), "project_id": str(true)},
+		"memory_update":             {"id": str(true), "project_id": str(true), "title": str(false), "content": str(false), "summary": str(false), "category": str(false), "tags": {kind: "string_array"}},
 		"memory_delete":             {"id": str(true), "project_id": str(true), "action": str(true)},
 		"project_repository_update": {"project_id": str(true), "repository": str(true), "new_repository": str(true)},
 		"project_repository_delete": {"project_id": str(true), "repository": str(true)},
@@ -198,13 +201,22 @@ func validateMCPArguments(name string, args map[string]json.RawMessage) error {
 		} else if len(title) > 300 || len(content) > maxMemoryContentBytes {
 			return fmt.Errorf("title must be <= 300 bytes and content <= %d bytes", maxMemoryContentBytes)
 		}
+		if len(strings.TrimSpace(getString("summary"))) > maxMemorySummaryBytes {
+			return fmt.Errorf("summary must be <= %d bytes", maxMemorySummaryBytes)
+		}
 	case "memory_list":
 		if status := getString("status"); status != "" && status != "active" && status != "deleted" {
 			return fmt.Errorf("argument %q must be active or deleted", "status")
 		}
+		if raw, present := args["limit"]; present {
+			var limit int
+			if err := json.Unmarshal(raw, &limit); err != nil || limit < 1 || limit > 50 {
+				return fmt.Errorf("argument %q must be between 1 and 50", "limit")
+			}
+		}
 	case "memory_update":
 		changed := false
-		for _, key := range []string{"title", "content", "category", "tags"} {
+		for _, key := range []string{"title", "content", "summary", "category", "tags"} {
 			if _, present := args[key]; present {
 				changed = true
 				if key == "title" || key == "content" {
@@ -218,6 +230,11 @@ func validateMCPArguments(name string, args map[string]json.RawMessage) error {
 					}
 					if len(value) > max {
 						return fmt.Errorf("argument %q exceeds %d bytes", key, max)
+					}
+				}
+				if key == "summary" {
+					if len(strings.TrimSpace(getString(key))) > maxMemorySummaryBytes {
+						return fmt.Errorf("argument %q exceeds %d bytes", key, maxMemorySummaryBytes)
 					}
 				}
 			}
@@ -257,6 +274,8 @@ func (a *app) callMCPTool(parent *http.Request, name string, raw json.RawMessage
 		method, path = "POST", "/api/v1/projects/resolve"
 	case "memory_search":
 		method, path = "POST", "/api/v1/memories/search"
+		// MCP responses stay lightweight; the HTTP API defaults remain unchanged.
+		args["view"] = json.RawMessage(`"light"`)
 	case "memory_save":
 		method, path = "POST", "/api/v1/memories"
 	case "memory_list":
@@ -264,12 +283,21 @@ func (a *app) callMCPTool(parent *http.Request, name string, raw json.RawMessage
 		path = "/api/v1/memories"
 		query := url.Values{}
 		query.Set("project_id", get("project_id"))
-		for _, k := range []string{"knowledge_base_id", "status", "tag"} {
+		query.Set("view", "light")
+		limit := 20
+		if raw, present := args["limit"]; present {
+			_ = json.Unmarshal(raw, &limit)
+		}
+		query.Set("limit", strconv.Itoa(limit))
+		for _, k := range []string{"knowledge_base_id", "status", "tag", "cursor"} {
 			if v := get(k); v != "" {
 				query.Set(k, v)
 			}
 		}
 		path += "?" + query.Encode()
+	case "memory_get":
+		method = "GET"
+		path = "/api/v1/memories/" + url.PathEscape(get("id")) + "?project_id=" + url.QueryEscape(get("project_id"))
 	case "memory_update":
 		method, path = "PATCH", "/api/v1/memories/"+get("id")
 	case "memory_delete":
@@ -312,7 +340,9 @@ func (a *app) callMCPTool(parent *http.Request, name string, raw json.RawMessage
 	if writeKey := parent.Header.Get("X-MemDock-Write-Secret"); writeKey != "" {
 		req.Header.Set("X-MemDock-Write-Secret", writeKey)
 	}
-	if name == "memory_update" || name == "memory_delete" || name == "project_info" {
+	if name == "memory_get" {
+		req.SetPathValue("id", get("id"))
+	} else if name == "memory_update" || name == "memory_delete" || name == "project_info" {
 		parts := strings.Split(strings.Trim(pathOnly, "/"), "/")
 		if len(parts) > 0 {
 			req.SetPathValue("id", parts[len(parts)-1])
@@ -341,6 +371,8 @@ func (a *app) callMCPTool(parent *http.Request, name string, raw json.RawMessage
 		handler = a.createMemory
 	case "memory_list":
 		handler = a.listMemories
+	case "memory_get":
+		handler = a.getMemory
 	case "memory_update":
 		handler = a.updateMemory
 	case "memory_delete":

@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -162,7 +163,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 6 {
+	if version > 7 {
 		return fmt.Errorf("database schema version %d is newer than supported", version)
 	}
 	if version == 0 {
@@ -266,6 +267,25 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	if version == 5 {
 		if err := migrateV6(ctx, db); err != nil {
+			return err
+		}
+		version = 6
+	}
+	if version == 6 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Summary is optional. Existing rows keep an empty summary and clients use a
+		// bounded content preview until an agent supplies one.
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE memories ADD COLUMN summary TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=7"); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -602,13 +622,20 @@ func (a *app) verifyWriteSignature(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
-const maxMemoryContentBytes = 128 * 1024
+const (
+	maxMemoryContentBytes = 128 * 1024
+	maxMemorySummaryBytes = 500
+	// memoryPreviewRunes bounds the fallback body preview and search snippet
+	// returned by lightweight list/search projections.
+	memoryPreviewRunes = 200
+)
 
 type createMemoryRequest struct {
 	ProjectID       string   `json:"project_id"`
 	KnowledgeBaseID string   `json:"knowledge_base_id"`
 	Title           string   `json:"title"`
 	Content         string   `json:"content"`
+	Summary         string   `json:"summary"`
 	Category        string   `json:"category"`
 	Tags            []string `json:"tags"`
 }
@@ -623,8 +650,13 @@ func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Title = strings.TrimSpace(req.Title)
 	req.Content = strings.TrimSpace(req.Content)
+	req.Summary = strings.TrimSpace(req.Summary)
 	if req.Title == "" || req.Content == "" || len(req.Title) > 300 || len(req.Content) > maxMemoryContentBytes {
 		writeError(w, 400, fmt.Sprintf("title and content are required (title <= 300, content <= %d bytes)", maxMemoryContentBytes))
+		return
+	}
+	if len(req.Summary) > maxMemorySummaryBytes {
+		writeError(w, 400, fmt.Sprintf("summary must be <= %d bytes", maxMemorySummaryBytes))
 		return
 	}
 	if req.ProjectID == "" {
@@ -660,7 +692,7 @@ func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO memories(id,project_id,knowledge_base_id,title,content,category,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, id, projectValue, kbValue, req.Title, req.Content, req.Category, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO memories(id,project_id,knowledge_base_id,title,content,summary,category,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, projectValue, kbValue, req.Title, req.Content, req.Summary, req.Category, now, now); err != nil {
 		writeError(w, 500, "could not save memory")
 		return
 	}
@@ -674,7 +706,7 @@ func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "could not save memory")
 		return
 	}
-	response := map[string]string{"id": id, "title": req.Title, "created_at": now, "project_id": "", "knowledge_base_id": ""}
+	response := map[string]string{"id": id, "title": req.Title, "summary": req.Summary, "created_at": now, "project_id": "", "knowledge_base_id": ""}
 	if kbID == "" {
 		response["project_id"] = req.ProjectID
 	} else {
@@ -704,11 +736,14 @@ type searchRequest struct {
 	Tag             string `json:"tag"`
 	Limit           int    `json:"limit"`
 	ProjectOnly     bool   `json:"project_only"`
+	View            string `json:"view"`
 }
 type searchResult struct {
 	ID                string `json:"id"`
 	Title             string `json:"title"`
-	Content           string `json:"content"`
+	Content           string `json:"content,omitempty"`
+	Summary           string `json:"summary"`
+	Snippet           string `json:"snippet,omitempty"`
 	Category          string `json:"category"`
 	ProjectID         string `json:"project_id"`
 	KnowledgeBaseID   string `json:"knowledge_base_id"`
@@ -727,6 +762,11 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "project_id and query are required")
 		return
 	}
+	if req.View != "" && req.View != "full" && req.View != "light" {
+		writeError(w, 400, "view must be full or light")
+		return
+	}
+	light := req.View == "light"
 	if !a.projectExists(w, r, req.ProjectID) {
 		return
 	}
@@ -740,7 +780,7 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 	if req.Limit <= 0 || req.Limit > 20 {
 		req.Limit = 5
 	}
-	base := `SELECT m.id,m.title,m.content,m.category,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status='active' AND `
+	base := `SELECT m.id,m.title,m.content,m.summary,m.category,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status='active' AND `
 	args := []any{}
 	if req.KnowledgeBaseID != "" {
 		base += `m.knowledge_base_id=? AND `
@@ -792,11 +832,14 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 	results := []searchResult{}
 	for rows.Next() {
 		var x searchResult
-		if err := rows.Scan(&x.ID, &x.Title, &x.Content, &x.Category, &x.ProjectID, &x.KnowledgeBaseID, &x.KnowledgeBaseName, &x.KnowledgeBaseType, &x.UpdatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.Title, &x.Content, &x.Summary, &x.Category, &x.ProjectID, &x.KnowledgeBaseID, &x.KnowledgeBaseName, &x.KnowledgeBaseType, &x.UpdatedAt); err != nil {
 			writeError(w, 500, "database error")
 			return
 		}
-		if len([]rune(x.Content)) > 1000 {
+		if light {
+			x.Snippet = memorySnippet(x.Content, terms, memoryPreviewRunes)
+			x.Content = ""
+		} else if len([]rune(x.Content)) > 1000 {
 			x.Content = string([]rune(x.Content)[:1000])
 		}
 		results = append(results, x)
@@ -823,6 +866,82 @@ func (a *app) projectExists(w http.ResponseWriter, r *http.Request, id string) b
 }
 
 func quoteFTS(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
+// truncateRunes returns at most limit runes without splitting UTF-8 sequences.
+func truncateRunes(s string, limit int) (string, bool) {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s, false
+	}
+	return string(runes[:limit]), true
+}
+
+// memoryPreview builds a bounded, safe preview for memories without a summary.
+func memoryPreview(content string) string {
+	preview, truncated := truncateRunes(strings.TrimSpace(content), memoryPreviewRunes)
+	if truncated {
+		preview += "…"
+	}
+	return preview
+}
+
+// memorySnippet returns a bounded window around the first matching term when
+// possible, falling back to the beginning of the content.
+func memorySnippet(content string, terms []string, limit int) string {
+	content = strings.TrimSpace(content)
+	hit := -1
+	for _, term := range terms {
+		if term == "" {
+			continue
+		}
+		if i := strings.Index(content, term); i >= 0 && (hit < 0 || i < hit) {
+			hit = i
+		}
+	}
+	if hit < 0 {
+		lower := strings.ToLower(content)
+		for _, term := range terms {
+			if term == "" {
+				continue
+			}
+			if i := strings.Index(lower, strings.ToLower(term)); i >= 0 && (hit < 0 || i < hit) {
+				hit = i
+			}
+		}
+	}
+	if hit < 0 {
+		return memoryPreview(content)
+	}
+	if hit >= len(content) {
+		// Case-folding can change byte length for rare characters.
+		return memoryPreview(content)
+	}
+	for hit > 0 && !utf8.RuneStart(content[hit]) {
+		hit--
+	}
+	runes := []rune(content)
+	hitRune := len([]rune(content[:hit]))
+	start := hitRune - limit/4
+	if start < 0 {
+		start = 0
+	}
+	end := start + limit
+	if end > len(runes) {
+		end = len(runes)
+		start = end - limit
+		if start < 0 {
+			start = 0
+		}
+	}
+	snippet := string(runes[start:end])
+	if start > 0 {
+		snippet = "…" + snippet
+	}
+	if end < len(runes) {
+		snippet += "…"
+	}
+	return snippet
+}
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	d := json.NewDecoder(r.Body)

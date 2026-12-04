@@ -9,7 +9,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestMigrateV5ToV6MovesProjectLibrariesToProjectOwnership(t *testing.T) {
+func TestMigrateV5ToLatestMovesProjectLibrariesToProjectOwnership(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "v5.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -53,8 +53,8 @@ func TestMigrateV5ToV6MovesProjectLibrariesToProjectOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
-		t.Fatalf("schema version = %d, err=%v; want 6", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
+		t.Fatalf("schema version = %d, err=%v; want 7", version, err)
 	}
 	var projectID, kbID sql.NullString
 	var title, content, category, status, created, updated string
@@ -63,6 +63,10 @@ func TestMigrateV5ToV6MovesProjectLibrariesToProjectOwnership(t *testing.T) {
 	}
 	if projectID.String != "prj" || kbID.Valid || title != "project title" || content != "project body" || category != "decision" || status != "deleted" || created != "2026-01-01" || updated != "2026-01-02" {
 		t.Fatalf("project memory changed during migration: project=%v kb=%v title=%q content=%q category=%q status=%q created=%q updated=%q", projectID, kbID, title, content, category, status, created, updated)
+	}
+	var summary string
+	if err := db.QueryRow(`SELECT summary FROM memories WHERE id='mem-project'`).Scan(&summary); err != nil || summary != "" {
+		t.Fatalf("legacy memory summary = %q, err=%v; want empty", summary, err)
 	}
 	if err := db.QueryRow(`SELECT project_id,knowledge_base_id,title,content FROM memories WHERE id='mem-shared'`).Scan(&projectID, &kbID, &title, &content); err != nil {
 		t.Fatal(err)
@@ -125,7 +129,7 @@ func TestMigrateV5ToV6MovesProjectLibrariesToProjectOwnership(t *testing.T) {
 	}
 }
 
-func TestMigrateV1ToV6DropsObsoleteAuthorizationTable(t *testing.T) {
+func TestMigrateV1ToLatestDropsObsoleteAuthorizationTable(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,8 +148,8 @@ func TestMigrateV1ToV6DropsObsoleteAuthorizationTable(t *testing.T) {
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("schema version = %d, want 7", version)
 	}
 	var table string
 	for _, expected := range []string{"memory_tags", "memory_revisions", "project_operations", "admin_credentials", "admin_sessions"} {
