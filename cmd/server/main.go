@@ -163,7 +163,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 7 {
+	if version > 8 {
 		return fmt.Errorf("database schema version %d is newer than supported", version)
 	}
 	if version == 0 {
@@ -288,8 +288,50 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		version = 7
+	}
+	if version == 7 {
+		return migrateV8(ctx, db)
 	}
 	return nil
+}
+
+// Keep the external-content FTS table synchronized with normalized tags.
+// Rebuild once so existing summaries and tags are immediately searchable.
+func migrateV8(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE projects ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'`,
+		`DROP TRIGGER memories_ai`, `DROP TRIGGER memories_ad`, `DROP TRIGGER memories_au`, `DROP TABLE memories_fts`,
+		`ALTER TABLE memories ADD COLUMN indexed_tags TEXT NOT NULL DEFAULT ''`,
+		`UPDATE memories SET indexed_tags=coalesce((SELECT group_concat(tag,char(10)) FROM memory_tags WHERE memory_id=memories.id),'')`,
+		`CREATE VIRTUAL TABLE memories_fts USING fts5(title,content,summary,indexed_tags,content='memories',content_rowid='rowid',tokenize='trigram')`,
+		`INSERT INTO memories_fts(memories_fts) VALUES('rebuild')`,
+		`CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+ INSERT INTO memories_fts(rowid,title,content,summary,indexed_tags) VALUES(new.rowid,new.title,new.content,new.summary,new.indexed_tags); END`,
+		`CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+ INSERT INTO memories_fts(memories_fts,rowid,title,content,summary,indexed_tags) VALUES('delete',old.rowid,old.title,old.content,old.summary,old.indexed_tags); END`,
+		`CREATE TRIGGER memories_au AFTER UPDATE OF title,content,summary,indexed_tags ON memories BEGIN
+ INSERT INTO memories_fts(memories_fts,rowid,title,content,summary,indexed_tags) VALUES('delete',old.rowid,old.title,old.content,old.summary,old.indexed_tags);
+ INSERT INTO memories_fts(rowid,title,content,summary,indexed_tags) VALUES(new.rowid,new.title,new.content,new.summary,new.indexed_tags); END`,
+		`CREATE TRIGGER tags_ai AFTER INSERT ON memory_tags BEGIN
+ UPDATE memories SET indexed_tags=(SELECT group_concat(tag,char(10)) FROM memory_tags WHERE memory_id=new.memory_id) WHERE id=new.memory_id; END`,
+		`CREATE TRIGGER tags_ad AFTER DELETE ON memory_tags BEGIN
+ UPDATE memories SET indexed_tags=coalesce((SELECT group_concat(tag,char(10)) FROM memory_tags WHERE memory_id=old.memory_id),'') WHERE id=old.memory_id; END`,
+		`CREATE TRIGGER tags_au AFTER UPDATE ON memory_tags BEGIN
+ UPDATE memories SET indexed_tags=coalesce((SELECT group_concat(tag,char(10)) FROM memory_tags WHERE memory_id=memories.id),'') WHERE id IN (old.memory_id,new.memory_id); END`,
+		`PRAGMA user_version=8`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // migrateV6 moves project knowledge-base memories to direct project ownership and
@@ -391,44 +433,73 @@ func (a *app) renameProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
+		Name        *string   `json:"name"`
+		Description *string   `json:"description"`
+		Aliases     *[]string `json:"aliases"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || len(req.Name) > 200 {
-		writeError(w, 400, "project name is required and must be <= 200 bytes")
+	if req.Name == nil && req.Description == nil && req.Aliases == nil {
+		writeError(w, 400, "provide name, description or aliases")
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(), `UPDATE projects SET name=? WHERE id=?`, req.Name, r.PathValue("id"))
-	if err != nil {
-		writeError(w, 500, "could not rename project")
-		return
+	if req.Name != nil {
+		*req.Name = strings.TrimSpace(*req.Name)
+		if *req.Name == "" || len(*req.Name) > 200 {
+			writeError(w, 400, "project name is required and must be <= 200 bytes")
+			return
+		}
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
+	if req.Description != nil {
+		*req.Description = strings.TrimSpace(*req.Description)
+	}
+	var aliases any
+	if req.Aliases != nil {
+		clean := []string{}
+		seen := map[string]bool{}
+		for _, alias := range *req.Aliases {
+			alias = strings.TrimSpace(alias)
+			if alias == "" || len(alias) > 200 {
+				writeError(w, 400, "alias must be nonempty and <= 200 bytes")
+				return
+			}
+			if !seen[alias] {
+				clean = append(clean, alias)
+				seen[alias] = true
+			}
+		}
+		encoded, _ := json.Marshal(clean)
+		aliases = string(encoded)
+	}
+	var name string
+	err := a.db.QueryRowContext(r.Context(), `UPDATE projects SET name=coalesce(?,name),description=coalesce(?,description),aliases=coalesce(?,aliases) WHERE id=? RETURNING name`, req.Name, req.Description, aliases, r.PathValue("id")).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 404, "project not found")
 		return
 	}
-	writeJSON(w, 200, map[string]string{"id": r.PathValue("id"), "name": req.Name})
+	if err != nil {
+		writeError(w, 500, "could not update project")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"id": r.PathValue("id"), "name": name})
 }
 
 func (a *app) listProjects(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,name FROM projects ORDER BY name,id`)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id,name,description,aliases FROM projects ORDER BY name,id`)
 	if err != nil {
 		writeError(w, 500, "database error")
 		return
 	}
 	defer rows.Close()
-	projects := make([]map[string]string, 0)
+	projects := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var id, name, description, aliases string
+		if err := rows.Scan(&id, &name, &description, &aliases); err != nil {
 			writeError(w, 500, "database error")
 			return
 		}
-		projects = append(projects, map[string]string{"id": id, "name": name})
+		projects = append(projects, map[string]any{"id": id, "name": name, "description": description, "aliases": json.RawMessage(aliases)})
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, 500, "database error")
@@ -447,8 +518,41 @@ func (a *app) lookupProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	if name := strings.TrimSpace(req.Name); name != "" {
+		if req.ProjectID != "" || repo != "" {
+			writeError(w, 400, "use name alone")
+			return
+		}
+		rows, err := a.db.QueryContext(r.Context(), `SELECT id,name FROM projects WHERE name=? COLLATE NOCASE OR EXISTS(SELECT 1 FROM json_each(projects.aliases) WHERE value=? COLLATE NOCASE) LIMIT 2`, name, name)
+		if err != nil {
+			writeError(w, 500, "database error")
+			return
+		}
+		defer rows.Close()
+		var id, matched string
+		for rows.Next() {
+			if id != "" {
+				writeError(w, 409, "ambiguous project name or alias; choose from project_list")
+				return
+			}
+			if err := rows.Scan(&id, &matched); err != nil {
+				writeError(w, 500, "database error")
+				return
+			}
+		}
+		if rows.Err() != nil {
+			writeError(w, 500, "database error")
+			return
+		}
+		if id == "" {
+			writeError(w, 404, "project not found")
+			return
+		}
+		writeJSON(w, 200, map[string]string{"project_id": id, "name": matched, "repository": ""})
+		return
+	}
 	if req.ProjectID == "" && repo == "" {
-		writeError(w, 400, "repository or project_id is required")
+		writeError(w, 400, "repository, name or project_id is required")
 		return
 	}
 	var id, name string
@@ -730,6 +834,8 @@ func (a *app) sharedKnowledgeBaseExists(w http.ResponseWriter, r *http.Request, 
 }
 
 type searchRequest struct {
+	Category        string `json:"category"`
+	Sort            string `json:"sort"`
 	ProjectID       string `json:"project_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	Query           string `json:"query"`
@@ -739,17 +845,18 @@ type searchRequest struct {
 	View            string `json:"view"`
 }
 type searchResult struct {
-	ID                string `json:"id"`
-	Title             string `json:"title"`
-	Content           string `json:"content,omitempty"`
-	Summary           string `json:"summary"`
-	Snippet           string `json:"snippet,omitempty"`
-	Category          string `json:"category"`
-	ProjectID         string `json:"project_id"`
-	KnowledgeBaseID   string `json:"knowledge_base_id"`
-	KnowledgeBaseName string `json:"knowledge_base_name"`
-	KnowledgeBaseType string `json:"knowledge_base_type"`
-	UpdatedAt         string `json:"updated_at"`
+	Tags              json.RawMessage `json:"tags"`
+	ID                string          `json:"id"`
+	Title             string          `json:"title"`
+	Content           string          `json:"content,omitempty"`
+	Summary           string          `json:"summary"`
+	Snippet           string          `json:"snippet,omitempty"`
+	Category          string          `json:"category"`
+	ProjectID         string          `json:"project_id"`
+	KnowledgeBaseID   string          `json:"knowledge_base_id"`
+	KnowledgeBaseName string          `json:"knowledge_base_name"`
+	KnowledgeBaseType string          `json:"knowledge_base_type"`
+	UpdatedAt         string          `json:"updated_at"`
 }
 
 func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
@@ -780,7 +887,59 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 	if req.Limit <= 0 || req.Limit > 20 {
 		req.Limit = 5
 	}
-	base := `SELECT m.id,m.title,m.content,m.summary,m.category,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status='active' AND `
+	if req.Sort != "" && req.Sort != "relevance" && req.Sort != "updated_at" {
+		writeError(w, 400, "sort must be relevance or updated_at")
+		return
+	}
+	terms := strings.Fields(req.Query)
+	base, args := memorySearchSQL(req, terms)
+	rows, err := a.db.QueryContext(r.Context(), base, args...)
+	if err != nil {
+		writeError(w, 400, "invalid search query")
+		return
+	}
+	defer rows.Close()
+	results := []searchResult{}
+	for rows.Next() {
+		var x searchResult
+		var tags string
+		if err := rows.Scan(&x.ID, &x.Title, &x.Content, &x.Summary, &x.Category, &x.ProjectID, &x.KnowledgeBaseID, &x.KnowledgeBaseName, &x.KnowledgeBaseType, &x.UpdatedAt, &tags); err != nil {
+			writeError(w, 500, "database error")
+			return
+		}
+		x.Tags = json.RawMessage(tags)
+		if light {
+			x.Snippet = memorySnippet(x.Content, terms, memoryPreviewRunes)
+			x.Content = ""
+		} else if len([]rune(x.Content)) > 1000 {
+			x.Content = string([]rune(x.Content)[:1000])
+		}
+		results = append(results, x)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "database error")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"project_id": req.ProjectID, "results": results})
+}
+
+func memorySearchSQL(req searchRequest, terms []string) (string, []any) {
+	// Keep long terms on the FTS index even in mixed queries such as "登录 JWT".
+	var long, short []string
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) < 3 {
+			short = append(short, term)
+		} else {
+			long = append(long, quoteFTS(term))
+		}
+	}
+	join := ""
+	if len(long) > 0 {
+		join = "JOIN memories_fts ON memories_fts.rowid=m.rowid"
+	}
+	base := `SELECT m.id,m.title,m.content,m.summary,m.category,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.updated_at,
+ (SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag))
+ FROM memories m ` + join + ` LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status='active' AND `
 	args := []any{}
 	if req.KnowledgeBaseID != "" {
 		base += `m.knowledge_base_id=? AND `
@@ -796,59 +955,39 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 		base += `EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?) AND `
 		args = append(args, tag)
 	}
-	// Trigram FTS does not match terms shorter than three Unicode characters;
-	// use ANDed substring conditions for those terms, otherwise AND FTS terms.
-	terms := strings.Fields(req.Query)
-	shortTerm := false
-	for _, term := range terms {
-		if len([]rune(term)) < 3 {
-			shortTerm = true
-			break
-		}
+	if category := strings.TrimSpace(req.Category); category != "" {
+		base += "m.category=? AND "
+		args = append(args, category)
 	}
-	if shortTerm {
-		conditions := make([]string, 0, len(terms))
+	if len(long) > 0 {
+		base += "memories_fts MATCH ? AND "
+		args = append(args, strings.Join(long, " AND "))
+	}
+	for _, term := range short {
+		base += `(instr(lower(m.title),lower(?)) OR instr(lower(m.content),lower(?)) OR instr(lower(m.summary),lower(?)) OR instr(lower(m.indexed_tags),lower(?))) AND `
+		args = append(args, term, term, term, term)
+	}
+	base = strings.TrimSuffix(base, " AND ") + " ORDER BY "
+	if req.Sort != "updated_at" {
+		base += `(m.title=? COLLATE NOCASE) DESC, `
+		args = append(args, req.Query)
+		// Rank field matches before breaking ties by source and freshness.
+		scores := make([]string, 0, len(terms))
 		for _, term := range terms {
-			conditions = append(conditions, `(m.title LIKE ? OR m.content LIKE ?)`)
-			q := "%" + term + "%"
-			args = append(args, q, q)
+			scores = append(scores, `CASE WHEN instr(lower(m.title),lower(?)) THEN 4
+ WHEN EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=? COLLATE NOCASE) THEN 3
+ WHEN instr(lower(m.summary),lower(?)) THEN 2 ELSE 0 END`)
+			args = append(args, term, term, term)
 		}
-		base += strings.Join(conditions, ` AND `) + ` ORDER BY m.updated_at DESC LIMIT ?`
-		args = append(args, req.Limit)
-	} else {
-		ftsTerms := make([]string, 0, len(terms))
-		for _, term := range terms {
-			ftsTerms = append(ftsTerms, quoteFTS(term))
+		base += "(" + strings.Join(scores, " + ") + ") DESC, "
+		if len(long) > 0 {
+			base += "bm25(memories_fts, 4, 1, 2, 3), "
 		}
-		base += `m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?) ORDER BY m.updated_at DESC LIMIT ?`
-		args = append(args, strings.Join(ftsTerms, ` AND `), req.Limit)
+		base += "(m.project_id IS NOT NULL) DESC, "
 	}
-	rows, err := a.db.QueryContext(r.Context(), base, args...)
-	if err != nil {
-		writeError(w, 400, "invalid search query")
-		return
-	}
-	defer rows.Close()
-	results := []searchResult{}
-	for rows.Next() {
-		var x searchResult
-		if err := rows.Scan(&x.ID, &x.Title, &x.Content, &x.Summary, &x.Category, &x.ProjectID, &x.KnowledgeBaseID, &x.KnowledgeBaseName, &x.KnowledgeBaseType, &x.UpdatedAt); err != nil {
-			writeError(w, 500, "database error")
-			return
-		}
-		if light {
-			x.Snippet = memorySnippet(x.Content, terms, memoryPreviewRunes)
-			x.Content = ""
-		} else if len([]rune(x.Content)) > 1000 {
-			x.Content = string([]rune(x.Content)[:1000])
-		}
-		results = append(results, x)
-	}
-	if err := rows.Err(); err != nil {
-		writeError(w, 500, "database error")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"project_id": req.ProjectID, "results": results})
+	base += "m.updated_at DESC,m.id LIMIT ?"
+	args = append(args, req.Limit)
+	return base, args
 }
 
 func (a *app) projectExists(w http.ResponseWriter, r *http.Request, id string) bool {

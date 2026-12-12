@@ -10,9 +10,9 @@ MemDock is a shared long-term memory service for coding agents. It provides a Go
 
 - **Project auto-identification**: Git remotes resolve to projects automatically, so memories are grouped and isolated per project and shared across devices and agents; repositories can be bound/unbound and projects merged.
 - **Long-term memory management**: create, update (with revision history), soft-delete, restore, and permanent-delete; each memory carries a title, content, category, tags, source, and timestamps.
-- **Full-text search tuned for Chinese**: SQLite FTS5 `trigram` tokenizer with keyword fallback handles Chinese phrases, mixed Chinese/English queries, and technical abbreviations; BM25 ranking, category/tag filters, project-scoped by default, and a small default result set (top 5) to avoid polluting the agent's context.
+- **Full-text search tuned for Chinese**: SQLite FTS5 `trigram` tokenizer with keyword fallback handles Chinese phrases, mixed Chinese/English queries, and technical abbreviations; BM25 ranking, category/tag filters, current project plus shared libraries by default, and a small default result set (top 5) to avoid polluting the agent's context.
 - **Project memories and shared libraries**: project memories belong directly to their project, with no project library to create or select; shared libraries hold only cross-project memory, and multiple shared libraries are supported.
-- **User-driven writes**: the server never summarizes sessions on its own — save/update/delete are triggered explicitly by the user; agents only decide when to recall ("Users decide what to remember; agents decide when to recall").
+- **User-driven writes**: the server never summarizes sessions on its own — save/update/delete are triggered explicitly by the user; recall is on explicit request unless the user opts in for a specific project.
 - **Three access channels**: REST API under `/api/v1`, MCP Streamable HTTP at `/mcp` (memory tools including `memory_search`, `memory_save`, `memory_list`, and `memory_get`, plus `project_list`, `project_lookup`, `project_resolve`, and `project_info`), and Codex/Pi Agent Skills (`mem-save`, `mem-search`).
 - **Web management UI**: dashboard, project management (rename, bind/unbind repositories, merge, delete), memory management (search, filter, edit, delete/restore), and system status.
 - **Two security modes**: `private` for trusted networks with unauthenticated reads and shared-secret API/MCP writes; `secure` requires HTTPS and the shared secret for all requests except health checks.
@@ -67,7 +67,14 @@ The script shows a preview and asks for `y` in the terminal; the project is reso
 
 Scripts require `curl` and `jq`.
 
-**3. Recall it later (agent can do this automatically)**
+**3. Recall it later**
+
+To opt in, add a personal agent instruction allowing read-only MemDock searches for a specific project when complex work needs historical decisions. Remove it to opt out. Agents enforce this preference and must set `project_only:true` for automatic searches. It grants no write permission.
+
+- Edit project names, descriptions and aliases in the console or PATCH `/api/v1/projects/{id}` with `name`, `description` or `aliases` (string array). Use `project_lookup` with `name` alone for exact names or aliases. On 409 ask the user to choose from `project_list`. Explicit IDs bypass local remotes. Otherwise check all remotes against the directory binding and stop on conflict.
+- Search matches all space-separated terms across title, summary, body and tags. Exact title and field matches precede long-term BM25 ranking, project preference and freshness. Use `sort:"updated_at"` for newest first. Search and list both support exact `category` and `tag` filters. Do not combine `project_only:true` with a shared library ID.
+- Keep `mem-project.sh` with the scripts. Set `MEMDOCK_PROJECT_ID` or `MEMDOCK_REPOSITORY` for one invocation. Search/list filters include `MEMDOCK_PROJECT_ONLY=true`, `MEMDOCK_CATEGORY`, `MEMDOCK_TAG` and `MEMDOCK_KNOWLEDGE_BASE_ID`. Search accepts `MEMDOCK_SORT=updated_at`.
+- Back up SQLite before upgrading. Startup migrates to schema 8 and rebuilds the search index transactionally. Older binaries cannot open the upgraded database. Refresh agent skills and MCP tool definitions.
 
 In a new session — or from another device/agent using the same repository — the `mem-search` skill retrieves context:
 

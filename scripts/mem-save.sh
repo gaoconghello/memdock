@@ -11,33 +11,9 @@ title=$1
 content=$2
 summary=${MEMDOCK_SUMMARY:-}
 tags_json=$(jq -cn --arg tags "${3:-}" 'if $tags=="" then [] else $tags|split(",") end')
-repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
-if [ -n "$repo" ]; then
-  remotes=$(git -C "$repo" remote)
-  count=$(printf '%s\n' "$remotes" | sed '/^$/d' | wc -l | tr -d ' ')
-  if [ "$count" -gt 1 ] && [ -z "${MEMDOCK_REPOSITORY:-}" ]; then echo "multiple Git remotes; set MEMDOCK_REPOSITORY to the intended remote URL" >&2; exit 1; fi
-  remote=${MEMDOCK_REPOSITORY:-$(git -C "$repo" remote get-url origin 2>/dev/null || true)}
-  if [ -z "$remote" ] && [ "$count" -eq 1 ]; then remote=$(git -C "$repo" remote get-url "$(printf '%s\n' "$remotes" | head -n1)"); fi
-  project_name=${MEMDOCK_PROJECT_NAME:-$(basename "$repo")}
-else
-  remote=""
-  project_name=${MEMDOCK_PROJECT_NAME:-$(basename "$PWD")}
-fi
-
-binding_path=${repo:-$(pwd -P)}
-if command -v sha256sum >/dev/null 2>&1; then
-  binding_key=$(printf '%s' "$binding_path" | sha256sum | cut -c1-32)
-elif command -v shasum >/dev/null 2>&1; then
-  binding_key=$(printf '%s' "$binding_path" | shasum -a 256 | cut -c1-32)
-else
-  echo "sha256sum or shasum is required for stable local project binding" >&2; exit 1
-fi
-binding_dir=${XDG_CONFIG_HOME:-$HOME/.config}/memdock/projects
-binding_file=$binding_dir/$binding_key
-project_id="${MEMDOCK_PROJECT_ID:-}"
-if [ -z "$project_id" ] && [ -f "$binding_file" ]; then project_id=$(cat "$binding_file"); fi
+. "$(dirname "$0")/mem-project.sh"
 if [ "$secure_mode" != true ] && [ -z "$remote" ] && [ -z "$project_id" ]; then
-  matches=$(curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" "$MEMDOCK_URL/api/v1/projects" | jq -c --arg name "$project_name" '[.projects[] | select(.name==$name)]')
+  matches=$(curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" "$MEMDOCK_URL/api/v1/projects" | jq -c --arg name "$project_name" '[.projects[] | select(.name==$name or ((.aliases // []) | index($name)!=null))]')
   count=$(printf '%s' "$matches" | jq 'length')
   if [ "$count" -gt 0 ]; then
     printf '%s\n' '已有同名项目：' >&2
@@ -60,7 +36,7 @@ if [ -n "$project_id" ] || [ -n "$remote" ]; then
   lookup_payload=$(jq -nc --arg repository "$remote" --arg project_id "$project_id" '{repository:$repository} + (if $project_id=="" then {} else {project_id:$project_id} end)')
   # A selected ID must exist; never replace a failed selection with a new project.
   if [ -n "$project_id" ] || [ "$secure_mode" = true ]; then
-    project=$(printf '%s' "$lookup_payload" | curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/lookup") || exit 1
+    project=$(lookup_project) || exit 1
   else
     # A new Git remote can be initialized after the user confirms the target.
     lookup_file=$(mktemp)
@@ -96,9 +72,14 @@ else
   exit 1
 fi
 [ -n "${MEMDOCK_WRITE_SECRET:-}" ] && [ "${#MEMDOCK_WRITE_SECRET}" -ge 32 ] || { echo "set MEMDOCK_WRITE_SECRET (at least 32 bytes)" >&2; exit 1; }
-resolve_payload=$(jq -nc --arg repository "$remote" --arg name "$project_name" --arg project_id "$project_id" '{repository:$repository,name:$name} + (if $project_id=="" then {} else {project_id:$project_id} end)')
-project=$(printf '%s' "$resolve_payload" | curl -fsS -H "X-MemDock-Write-Secret: $MEMDOCK_WRITE_SECRET" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/resolve")
-project_id=$(printf '%s' "$project" | jq -er '.project_id')
+# An existing target has already been verified. Saving must not bind a repository.
+if [ -z "$project_id" ]; then
+  resolve_payload=$(jq -nc --arg repository "$remote" --arg name "$project_name" '{repository:$repository,name:$name}')
+  project=$(printf '%s' "$resolve_payload" | curl -fsS -H "X-MemDock-Write-Secret: $MEMDOCK_WRITE_SECRET" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/resolve")
+  project_id=$(printf '%s' "$project" | jq -er '.project_id')
+else
+  lookup_project >/dev/null || exit 1
+fi
 if [ -z "${MEMDOCK_PROJECT_ID:-}" ]; then
   mkdir -p "$binding_dir"
   printf '%s' "$project_id" > "$binding_file"

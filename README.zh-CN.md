@@ -10,11 +10,11 @@ MemDock 是面向 Coding Agent 的共享长期记忆服务，提供 Go/SQLite AP
 
 - **项目自动识别**：通过 Git 仓库远程地址自动识别并归组项目，记忆按项目隔离，跨设备、跨 Agent 共享；支持绑定/解绑仓库和项目合并。
 - **长期记忆管理**：创建、更新（保留修改历史）、软删除、恢复和永久删除；每条记忆含标题、正文、分类、标签、来源和时间戳。
-- **支持中文的全文检索**：SQLite FTS5 `trigram` 分词器加关键词回退，覆盖中文短语、中英文混合查询和技术缩写；BM25 相关性排序、分类/标签筛选，默认限定当前项目，默认仅返回前 5 条，避免污染 Agent 上下文。
+- **支持中文的全文检索**：SQLite FTS5 `trigram` 分词器加关键词回退，覆盖中文短语、中英文混合查询和技术缩写；BM25 相关性排序、分类/标签筛选，默认查当前项目和共享库，返回前 5 条，避免污染 Agent 上下文。
 - **项目记忆与共享库**：项目记忆直接归属项目，无需创建或选择项目库；共享库只存放跨项目共享记忆，可保留多个。
-- **写入由用户驱动**：服务端不自动总结会话——保存/更新/删除均由用户明确触发，Agent 只决定何时回忆（“用户决定记住什么，Agent 决定什么时候需要回忆”）。
+- **写入由用户驱动**：服务端不自动总结会话——保存/更新/删除均由用户明确触发，默认仅在用户要求时查询，允许用户单独开启当前项目的按需自动检索。
 - **三种接入方式**：REST API（`/api/v1`）、MCP Streamable HTTP（`/mcp`，工具：`memory_search`、`memory_save`、`memory_list`、`memory_get`、`memory_update`、`memory_delete`、`project_info`）、Codex/Pi Agent Skill（`mem-save`、`mem-search`）。
-- **Web 管理界面**：首页概览、项目管理（重命名、绑定/解绑仓库、合并、删除）、记忆管理（搜索、筛选、编辑、删除/恢复）、系统状态。
+- **Web 管理界面**：首页概览、项目管理（名称、别名、描述、绑定/解绑仓库、合并、删除）、记忆管理（搜索、筛选、编辑、删除/恢复）、系统状态。
 - **两种安全模式**：`private` 面向可信网络，读取免认证、API/MCP 写入使用共享密钥；`secure` 强制 HTTPS，并对除健康检查外的所有请求使用同一密钥认证。
 - **轻量单体部署**：单个 Go 二进制 + SQLite，无外部数据库、无 Embedding/AI 模型服务；Docker/Compose 持久化部署，内置健康检查与备份恢复。
 
@@ -67,7 +67,15 @@ MEMDOCK_URL=http://localhost:8080 ./scripts/mem-save.sh \
 
 脚本依赖 `curl` 和 `jq`。
 
-**3. 之后召回（Agent 可按需自动检索）**
+**3. 查询历史记忆**
+
+默认明确要求查询才读取。要开启自动检索，可在个人 Agent 指令中写入“允许在项目 X 中处理复杂任务或接续历史决策时，按需只读查询该项目的 MemDock 记忆”。替换 X 为明确项目，移除此指令即可关闭。该约定由 Agent 执行，服务端不保存偏好。自动查询须传 `project_only:true`，不包括列举全部记忆、共享库或任何写入。
+
+- 在管理页“项目设置与仓库关联 → 编辑项目”维护描述和别名。也可使用 `PATCH /api/v1/projects/{id}`，仅提交需要修改的 `name`、`description` 或 `aliases`（字符串数组）。空数组清除别名。
+- 明确指定项目时，使用 `project_lookup({"name":"名称或别名"})` 精确查找，多个候选返回 409，再用 `project_list` 请用户选择。只传目标 ID 或名称，不附当前仓库。默认逐个核实 Git Remote 和本地绑定，冲突时停止。无远端时验证目录绑定，查询不会创建项目。
+- `memory_search` 对标题、概要、正文和标签做空格分词的 AND 匹配。默认优先完整标题、字段命中和长词 BM25，相关性相同时优先项目，再按更新时间。传 `sort:"updated_at"` 可按最近更新排序。搜索和列表都支持 `category`、`tag` 精确筛选，`project_only:true` 与指定共享库互斥。
+- 将脚本与 `mem-project.sh` 一起安装。单次选择用 `MEMDOCK_PROJECT_ID` 或 `MEMDOCK_REPOSITORY`（无凭据远端地址）。查询支持 `MEMDOCK_PROJECT_ONLY=true`、`MEMDOCK_CATEGORY`、`MEMDOCK_TAG` 和 `MEMDOCK_KNOWLEDGE_BASE_ID`，搜索还支持 `MEMDOCK_SORT=updated_at`。
+- 升级前备份 SQLite。首次启动自动升级至 schema 8，并在事务内为旧记忆重建索引。旧版程序无法直接打开升级后的库。同步更新客户端 Skills 并刷新 MCP 工具列表。
 
 在新会话中——或换一台设备、换一个 Agent 使用同一仓库——`mem-search` Skill 检索历史上下文：
 

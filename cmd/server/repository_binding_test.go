@@ -10,7 +10,7 @@ import (
 func TestMCPRepositoryBindingLifecycle(t *testing.T) {
 	a := newMCPTestApp(t)
 	for _, query := range []string{
-		`INSERT INTO projects VALUES ('pulse','pulse','now'),('other','other','now')`,
+		`INSERT INTO projects(id,name,created_at) VALUES ('pulse','pulse','now'),('other','other','now')`,
 		`INSERT INTO repositories VALUES ('d/Project/pulse','pulse'),('gitee.com/example/taken','other')`,
 		`INSERT INTO memories(id,project_id,title,content,created_at,updated_at) VALUES ('memory','pulse','title','keep me','now','now')`,
 	} {

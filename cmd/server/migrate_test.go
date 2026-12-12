@@ -53,8 +53,8 @@ func TestMigrateV5ToLatestMovesProjectLibrariesToProjectOwnership(t *testing.T) 
 		t.Fatal(err)
 	}
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
-		t.Fatalf("schema version = %d, err=%v; want 7", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 8 {
+		t.Fatalf("schema version = %d, err=%v; want 8", version, err)
 	}
 	var projectID, kbID sql.NullString
 	var title, content, category, status, created, updated string
@@ -105,6 +105,10 @@ func TestMigrateV5ToLatestMovesProjectLibrariesToProjectOwnership(t *testing.T) 
 	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='memories_project_status'`).Scan(&object); err != nil {
 		t.Fatalf("missing memories_project_status index: %v", err)
 	}
+	var tagHits int
+	if err := db.QueryRow(`SELECT count(*) FROM memories_fts WHERE memories_fts MATCH '"kept-tag"'`).Scan(&tagHits); err != nil || tagHits != 1 {
+		t.Fatalf("tag backfill: %d %v", tagHits, err)
+	}
 	var invalid int
 	if err := db.QueryRow(`SELECT count(*) FROM memories WHERE (project_id IS NULL)=(knowledge_base_id IS NULL)`).Scan(&invalid); err != nil || invalid != 0 {
 		t.Fatalf("migrated memories violate ownership: count=%d err=%v", invalid, err)
@@ -148,8 +152,8 @@ func TestMigrateV1ToLatestDropsObsoleteAuthorizationTable(t *testing.T) {
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	if version != 8 {
+		t.Fatalf("schema version = %d, want 8", version)
 	}
 	var table string
 	for _, expected := range []string{"memory_tags", "memory_revisions", "project_operations", "admin_credentials", "admin_sessions"} {

@@ -17,8 +17,8 @@ import (
 )
 
 func (a *app) projectDetail(w http.ResponseWriter, r *http.Request) {
-	var p struct{ ID, Name, CreatedAt string }
-	if err := a.db.QueryRowContext(r.Context(), `SELECT id,name,created_at FROM projects WHERE id=?`, r.PathValue("id")).Scan(&p.ID, &p.Name, &p.CreatedAt); err != nil {
+	var p struct{ ID, Name, CreatedAt, Description, Aliases string }
+	if err := a.db.QueryRowContext(r.Context(), `SELECT id,name,created_at,description,aliases FROM projects WHERE id=?`, r.PathValue("id")).Scan(&p.ID, &p.Name, &p.CreatedAt, &p.Description, &p.Aliases); err != nil {
 		writeError(w, 404, "project not found")
 		return
 	}
@@ -41,7 +41,7 @@ func (a *app) projectDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "database error")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": p.ID, "name": p.Name, "created_at": p.CreatedAt, "repositories": repos})
+	writeJSON(w, 200, map[string]any{"id": p.ID, "name": p.Name, "created_at": p.CreatedAt, "repositories": repos, "description": p.Description, "aliases": json.RawMessage(p.Aliases)})
 }
 
 func (a *app) bindRepository(w http.ResponseWriter, r *http.Request) {
@@ -408,10 +408,14 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 		columns += `m.content,`
 	}
 	columns += `m.category,m.status,m.created_at,m.updated_at,COALESCE((SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag)), '[]') FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status=? AND (m.project_id=? OR m.knowledge_base_id IS NOT NULL)`
+	args := []any{status, projectID}
+	if category := strings.TrimSpace(queryParams.Get("category")); category != "" {
+		columns += " AND m.category=?"
+		args = append(args, category)
+	}
 	if projectOnly {
 		columns = strings.Replace(columns, `(m.project_id=? OR m.knowledge_base_id IS NOT NULL)`, `m.project_id=?`, 1)
 	}
-	args := []any{status, projectID}
 	if kbID != "" {
 		columns += ` AND m.knowledge_base_id=?`
 		args = append(args, kbID)

@@ -205,7 +205,7 @@ func validateMemDockDatabase(db *sql.DB) error {
 		return fmt.Errorf("integrity check failed: %s", integrity)
 	}
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version < 1 || version > 7 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version < 1 || version > 8 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	required := map[string][]string{
@@ -221,6 +221,14 @@ func validateMemDockDatabase(db *sql.DB) error {
 		memoryColumns := []string{"id", "project_id", "knowledge_base_id", "title", "content", "category", "status", "created_at", "updated_at"}
 		if version >= 7 {
 			memoryColumns = append(memoryColumns, "summary")
+		}
+		if version >= 8 {
+			memoryColumns = append(memoryColumns, "indexed_tags")
+			required["projects"] = append(required["projects"], "description", "aliases")
+			required["memories_fts"] = append(required["memories_fts"], "summary", "indexed_tags")
+			for _, name := range []string{"tags_ai", "tags_ad", "tags_au"} {
+				objects[name] = "trigger"
+			}
 		}
 		required["memories"] = memoryColumns
 		objects["memories_project_status"] = "index"

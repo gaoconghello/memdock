@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 : "${MEMDOCK_URL:?set MEMDOCK_URL}"
-: "${MEMDOCK_PROJECT_ID:?set MEMDOCK_PROJECT_ID (select the current project explicitly)}"
-url="$MEMDOCK_URL/api/v1/projects/$MEMDOCK_PROJECT_ID/memories"
-if [ -n "${MEMDOCK_TAG:-}" ]; then
-  tag=$(jq -rn --arg value "$MEMDOCK_TAG" '$value|@uri')
-  url="$url?tag=$tag"
-fi
-curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" "$url"
+. "$(dirname "$0")/mem-project.sh"
+select_existing_project
+curl -fsSG -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" \
+  --data-urlencode "project_id=$project_id" \
+  --data-urlencode "project_only=${MEMDOCK_PROJECT_ONLY:-false}" \
+  --data-urlencode "knowledge_base_id=${MEMDOCK_KNOWLEDGE_BASE_ID:-}" \
+  --data-urlencode "category=${MEMDOCK_CATEGORY:-}" \
+  --data-urlencode "tag=${MEMDOCK_TAG:-}" "$MEMDOCK_URL/api/v1/memories"

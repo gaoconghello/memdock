@@ -24,6 +24,9 @@ func normalizeRepository(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
+	if len(raw) >= 2 && raw[1] == ':' || strings.Contains(raw, `\`) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../") {
+		return "", errors.New("repository must be a Git remote, not a local path")
+	}
 	var host, path string
 	if !strings.Contains(raw, "://") {
 		// SCP syntax is [user@]host:path.
