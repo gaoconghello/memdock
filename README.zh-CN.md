@@ -74,7 +74,7 @@ MEMDOCK_URL=http://localhost:8080 ./scripts/mem-save.sh \
 - 在管理页“项目设置与仓库关联 → 编辑项目”维护描述和别名。也可使用 `PATCH /api/v1/projects/{id}`，仅提交需要修改的 `name`、`description` 或 `aliases`（字符串数组）。空数组清除别名。
 - 明确指定项目时，使用 `project_lookup({"name":"名称或别名"})` 精确查找，多个候选返回 409，再用 `project_list` 请用户选择。只传目标 ID 或名称，不附当前仓库。默认逐个核实 Git Remote 和本地绑定，冲突时停止。无远端时验证目录绑定，查询不会创建项目。
 - `memory_search` 对标题、概要、正文和标签做空格分词的 AND 匹配。默认优先完整标题、字段命中和长词 BM25，相关性相同时优先项目，再按更新时间。传 `sort:"updated_at"` 可按最近更新排序。搜索和列表都支持 `category`、`tag` 精确筛选，`project_only:true` 与指定共享库互斥。
-- 将脚本与 `mem-project.sh` 一起安装。单次选择用 `MEMDOCK_PROJECT_ID` 或 `MEMDOCK_REPOSITORY`（无凭据远端地址）。查询支持 `MEMDOCK_PROJECT_ONLY=true`、`MEMDOCK_CATEGORY`、`MEMDOCK_TAG` 和 `MEMDOCK_KNOWLEDGE_BASE_ID`，搜索还支持 `MEMDOCK_SORT=updated_at`。
+- 将脚本与 `mem-project.sh`、`mem-read-scope.sh` 一起安装。单次选择用 `MEMDOCK_PROJECT_ID` 或 `MEMDOCK_REPOSITORY`（无凭据远端地址）。查询支持 `MEMDOCK_PROJECT_ONLY=true`、`MEMDOCK_CATEGORY`、`MEMDOCK_TAG` 和 `MEMDOCK_KNOWLEDGE_BASE_ID`，搜索还支持 `MEMDOCK_SORT=updated_at`。
 - 升级前备份 SQLite。首次启动自动升级至 schema 8，并在事务内为旧记忆重建索引。旧版程序无法直接打开升级后的库。同步更新客户端 Skills 并刷新 MCP 工具列表。
 
 在新会话中——或换一台设备、换一个 Agent 使用同一仓库——`mem-search` Skill 检索历史上下文：
@@ -218,7 +218,7 @@ export MEMDOCK_URL=https://memdock.example
 
 把 MCP 客户端指向同一服务的 Streamable HTTP 端点 `/mcp`。客户端侧无需安装任何东西——MemDock 服务本身即 MCP server。Secure 模式须在所有请求中通过 `X-MemDock-Write-Secret` 发送共享密钥；Private 模式仅写操作需要该请求头。
 
-`memory_search` 和 `memory_list` 默认只返回轻量元数据（ID、标题、概要、来源、标签），不返回完整正文；搜索附带命中附近的有界片段，列表仅为无概要的旧记录附带有界 `excerpt`。`memory_list` 默认 20 条，支持 `limit`（最大 50）和把响应中的 `next_cursor` 作为 `cursor` 翻页。需要完整正文时用 `memory_get` 传入 `project_id` 和 `id`。`memory_save` 与 `memory_update` 支持可选的 Agent 编写概要 `summary`（不超过 500 字节）；更新正文但未提供概要时会清空旧概要。
+`memory_search` 和 `memory_list` 默认只返回轻量元数据（ID、标题、概要、来源、标签），不返回完整正文；搜索附带命中附近的有界片段，列表仅为无概要的旧记录附带有界 `excerpt`。`memory_list` 默认 20 条，支持 `limit`（最大 50）和把响应中的 `next_cursor` 作为 `cursor` 翻页。读取正文时用 `memory_get` 传入 `id` 并保持原查询范围，包括 `project_only`。`memory_save` 与 `memory_update` 支持可选的 Agent 编写概要 `summary`（不超过 500 字节）；更新正文但未提供概要时会清空旧概要。
 
 Pi：
 
@@ -228,7 +228,37 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 # Secure 模式请在 MCP 配置 headers 中设置 X-MemDock-Write-Secret。
 ```
 
-该命令写入用户级 `~/.pi/agent/mcp.json`（对所有项目生效）；加 `-l` 则写入项目级 `.pi/mcp.json`（仅受信项目）。工具以 `mcp__memdock__memory_search`、`mcp__memdock__memory_save` 等名称出现；用 `pi mcp list` 验证连接。
+该命令写入用户级 `~/.pi/agent/mcp.json`（对所有项目生效）；加 `-l` 则写入项目级 `.pi/mcp.json`（仅受信项目）。使用 pi-mcp-adapter 时，可在已有 `mcpServers.memdock` 中合并以下字段，保留原地址和认证头。更新服务并重启 Pi 后，在 Pi 中执行 `/mcp-adapter reconnect memdock` 刷新缓存。Pi 1.10.0 与 pi-mcp-adapter 7.0.1 实测使用 `toolExposure`，适配器专用的 `directTools` 在 Pi 的 `mcp.json` 中会被忽略。MCP 的工具搜索只查工具名，业务词传给 `memory_search`。
+
+```json
+{
+  "description": "查记忆直接用 memory_search，按用户指定的项目、仓库或共享库选择范围。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
+  "toolExposure": {
+    "project_lookup": "direct",
+    "project_list": "direct",
+    "knowledge_base_list": "direct",
+    "memory_search": "direct",
+    "memory_get": "direct"
+  }
+}
+```
+
+### 只读查询范围
+
+`memory_search`、`memory_list` 和 `memory_get` 以及对应 REST 接口使用相同范围。已知名称或仓库时可以一次调用完成搜索。
+
+| 范围 | 示例 |
+|---|---|
+| 指定项目，可用别名 | `{"project_name":"武当山","query":"生日 闰月"}` |
+| 已绑定仓库的直属记忆 | `{"repository":"https://example.org/team/app.git","project_only":true,"query":"JWT"}` |
+| 指定共享库 | `{"knowledge_base_name":"运维","query":"openclaw 登录"}` |
+| 明确查询全部共享库 | `{"scope":"shared","query":"openclaw 登录"}` |
+
+项目默认包含共享库。原有 `project_id`、`knowledge_base_id` 仍可用。仓库可与项目 ID 同传校验，项目名称与 ID 或仓库互斥。库名与库 ID 二选一。项目与库同时提供时两者均须匹配，结果仅限该库。`project_only:true` 不能与库混用。`scope:"shared"` 不包含项目记录，禁止与其他范围组合。没有范围时不执行检索。写入仍需项目 ID。
+
+定位失败时检查 `code` 和 `hint`，重名时根据 409 的 `candidates` 请用户选 ID。部分客户端会在发出请求前自行校验参数，此时服务端无法返回提示。没有 Git 或目录绑定时请明确指定范围，不自动改查共享库。
+
+搜索和列表脚本支持 `MEMDOCK_PROJECT_NAME`、`MEMDOCK_KNOWLEDGE_BASE_NAME`、`MEMDOCK_SCOPE=shared`。单次调用设置即可。脚本使用 curl 7.76+ 的 `--fail-with-body` 保留错误提示。
 
 Private 模式下如需通过 MCP 直接写入，在 `~/.pi/agent/mcp.json` 中加写入密钥头：
 

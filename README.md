@@ -73,7 +73,7 @@ To opt in, add a personal agent instruction allowing read-only MemDock searches 
 
 - Edit project names, descriptions and aliases in the console or PATCH `/api/v1/projects/{id}` with `name`, `description` or `aliases` (string array). Use `project_lookup` with `name` alone for exact names or aliases. On 409 ask the user to choose from `project_list`. Explicit IDs bypass local remotes. Otherwise check all remotes against the directory binding and stop on conflict.
 - Search matches all space-separated terms across title, summary, body and tags. Exact title and field matches precede long-term BM25 ranking, project preference and freshness. Use `sort:"updated_at"` for newest first. Search and list both support exact `category` and `tag` filters. Do not combine `project_only:true` with a shared library ID.
-- Keep `mem-project.sh` with the scripts. Set `MEMDOCK_PROJECT_ID` or `MEMDOCK_REPOSITORY` for one invocation. Search/list filters include `MEMDOCK_PROJECT_ONLY=true`, `MEMDOCK_CATEGORY`, `MEMDOCK_TAG` and `MEMDOCK_KNOWLEDGE_BASE_ID`. Search accepts `MEMDOCK_SORT=updated_at`.
+- Keep `mem-project.sh` and `mem-read-scope.sh` with the scripts. Set `MEMDOCK_PROJECT_ID` or `MEMDOCK_REPOSITORY` for one invocation. Search/list filters include `MEMDOCK_PROJECT_ONLY=true`, `MEMDOCK_CATEGORY`, `MEMDOCK_TAG` and `MEMDOCK_KNOWLEDGE_BASE_ID`. Search accepts `MEMDOCK_SORT=updated_at`.
 - Back up SQLite before upgrading. Startup migrates to schema 8 and rebuilds the search index transactionally. Older binaries cannot open the upgraded database. Refresh agent skills and MCP tool definitions.
 
 In a new session — or from another device/agent using the same repository — the `mem-search` skill retrieves context:
@@ -213,9 +213,9 @@ Health check: `GET /healthz`; management UI: `/`; MCP: `/mcp`. Secure requires `
 
 Point the MCP client at the Streamable HTTP endpoint `/mcp` on the same server. Nothing needs to be installed client-side — the MemDock server itself is the MCP server. Private reads need no credential; API/MCP writes require `X-MemDock-Write-Secret`. Secure mode requires that header for every route except `/healthz`.
 
-`memory_search` and `memory_list` return lightweight metadata (ID, title, summary, source, tags) instead of full content; search adds a bounded snippet around the match, and list adds an `excerpt` only for older memories without a summary. `memory_list` defaults to 20 items and accepts `limit` (maximum 50) plus the returned `next_cursor` as `cursor`. Call `memory_get` with `project_id` and `id` to read the full content and summary. `memory_save` and `memory_update` accept an optional agent-written `summary` (up to 500 bytes); changing content without a new summary clears the old one.
+`memory_search` and `memory_list` return lightweight metadata (ID, title, summary, source, tags) instead of full content; search adds a bounded snippet around the match, and list adds an `excerpt` only for older memories without a summary. `memory_list` defaults to 20 items and accepts `limit` (maximum 50) plus the returned `next_cursor` as `cursor`. Call `memory_get` with `id` and the same scope, including any `project_only` setting. `memory_save` and `memory_update` accept an optional agent-written `summary` (up to 500 bytes); changing content without a new summary clears the old one.
 
-For project identification, the client determines its own Git remote and calls `project_lookup` with `repository` (or an existing `project_id`). Verify the project ID against the current directory binding or explicit user selection; do not guess from names. Private mode reads are unauthenticated and writes require the shared secret. Secure mode requires the same shared secret on all requests.
+For project identification, the client determines its own Git remote and can pass `repository` directly on reads or use `project_lookup` to verify a binding. Verify the project ID against the current directory binding or explicit user selection; do not guess from names. Private mode reads are unauthenticated and writes require the shared secret. Secure mode requires the same shared secret on all requests.
 
 Pi:
 
@@ -224,7 +224,28 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 # Secure mode also configures X-MemDock-Write-Secret in the MCP client's headers.
 ```
 
-The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l` to write the project-level `.pi/mcp.json` instead (trusted projects only). Tools appear as `mcp__memdock__memory_search`, `mcp__memdock__memory_save`, and so on; run `pi mcp list` to verify the connection.
+The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l` to write the project-level `.pi/mcp.json` instead (trusted projects only). With pi-mcp-adapter, merge these fields into the existing `mcpServers.memdock` entry and retain the URL and headers. After updating the server and restarting Pi, run `/mcp-adapter reconnect memdock`. Pi 1.10.0 with pi-mcp-adapter 7.0.1 reads `toolExposure` from Pi’s `mcp.json` and ignores the adapter-specific `directTools` there. Use tool discovery for tool names and `memory_search` for topics.
+
+```json
+{
+  "description": "Use memory_search directly with a project, repository or library. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
+  "toolExposure": {
+    "project_lookup": "direct",
+    "project_list": "direct",
+    "knowledge_base_list": "direct",
+    "memory_search": "direct",
+    "memory_get": "direct"
+  }
+}
+```
+
+### Read scopes
+
+Search, list and get accept an existing ID, a user-specified `project_name` (exact name or alias), a bound Git `repository`, or an exact `knowledge_base_name` directly. For example, `memory_search({"knowledge_base_name":"ops","query":"openclaw"})` searches only that library. Pass `scope:"shared"` alone as scope only when the user requests all shared libraries. This excludes project data. Never fall back to shared search without authorization.
+
+A project includes shared libraries unless `project_only:true`. A repository plus a bound project ID must agree. Do not combine a project name with other project selectors or a library name with its ID. When a project and library are provided both must exist and only the library is read. Writes still require a verified project ID. Follow `hint` for scope errors and ask the user to choose from `candidates` on 409. Client-side validation can occur before a request reaches the server.
+
+Search and list scripts also accept `MEMDOCK_PROJECT_NAME`, `MEMDOCK_KNOWLEDGE_BASE_NAME` or `MEMDOCK_SCOPE=shared` per invocation. Use curl 7.76+ for `--fail-with-body`.
 
 For Private-mode writes via MCP, add the write key header in `~/.pi/agent/mcp.json`:
 

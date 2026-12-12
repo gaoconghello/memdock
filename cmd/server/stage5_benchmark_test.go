@@ -68,7 +68,7 @@ func TestStage5Benchmark100k(t *testing.T) {
 	// Run ten untimed warm-up rounds before collecting 100 measured samples.
 	for i := -10; i < 100; i++ {
 		start := time.Now()
-		query, args := memorySearchSQL(searchRequest{ProjectID: "p", Query: "architecture decision", Limit: 5}, []string{"architecture", "decision"})
+		query, args := memorySearchSQL(searchRequest{readScope: readScope{ProjectID: "p"}, Query: "architecture decision", Limit: 5}, []string{"architecture", "decision"})
 		rows, err := db.Query(query, args...)
 		if err != nil {
 			t.Fatal(err)
@@ -94,7 +94,7 @@ func TestStage5Benchmark100k(t *testing.T) {
 			dbTimes[i] = time.Since(start).Nanoseconds()
 		}
 
-		body, err := json.Marshal(searchRequest{ProjectID: "p", Query: "architecture decision", Limit: 5})
+		body, err := json.Marshal(searchRequest{readScope: readScope{ProjectID: "p"}, Query: "architecture decision", Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}

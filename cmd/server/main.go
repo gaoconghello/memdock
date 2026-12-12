@@ -475,7 +475,7 @@ func (a *app) renameProject(w http.ResponseWriter, r *http.Request) {
 	var name string
 	err := a.db.QueryRowContext(r.Context(), `UPDATE projects SET name=coalesce(?,name),description=coalesce(?,description),aliases=coalesce(?,aliases) WHERE id=? RETURNING name`, req.Name, req.Description, aliases, r.PathValue("id")).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 404, "project not found")
+		projectNotFound(w)
 		return
 	}
 	if err != nil {
@@ -513,74 +513,10 @@ func (a *app) lookupProject(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	repo, err := normalizeRepository(req.Repository)
-	if err != nil {
-		writeError(w, 400, err.Error())
-		return
+	project, ok := a.findProject(w, r, req)
+	if ok {
+		writeJSON(w, 200, project)
 	}
-	if name := strings.TrimSpace(req.Name); name != "" {
-		if req.ProjectID != "" || repo != "" {
-			writeError(w, 400, "use name alone")
-			return
-		}
-		rows, err := a.db.QueryContext(r.Context(), `SELECT id,name FROM projects WHERE name=? COLLATE NOCASE OR EXISTS(SELECT 1 FROM json_each(projects.aliases) WHERE value=? COLLATE NOCASE) LIMIT 2`, name, name)
-		if err != nil {
-			writeError(w, 500, "database error")
-			return
-		}
-		defer rows.Close()
-		var id, matched string
-		for rows.Next() {
-			if id != "" {
-				writeError(w, 409, "ambiguous project name or alias; choose from project_list")
-				return
-			}
-			if err := rows.Scan(&id, &matched); err != nil {
-				writeError(w, 500, "database error")
-				return
-			}
-		}
-		if rows.Err() != nil {
-			writeError(w, 500, "database error")
-			return
-		}
-		if id == "" {
-			writeError(w, 404, "project not found")
-			return
-		}
-		writeJSON(w, 200, map[string]string{"project_id": id, "name": matched, "repository": ""})
-		return
-	}
-	if req.ProjectID == "" && repo == "" {
-		writeError(w, 400, "repository, name or project_id is required")
-		return
-	}
-	var id, name string
-	if req.ProjectID != "" {
-		id = req.ProjectID
-		if err := a.db.QueryRowContext(r.Context(), `SELECT name FROM projects WHERE id=?`, id).Scan(&name); err != nil {
-			writeError(w, 404, "project not found")
-			return
-		}
-		if repo != "" {
-			var bound string
-			if err := a.db.QueryRowContext(r.Context(), `SELECT project_id FROM repositories WHERE canonical=?`, repo).Scan(&bound); err != nil || bound != id {
-				writeError(w, 404, "repository is not bound to selected project")
-				return
-			}
-		}
-	} else {
-		err = a.db.QueryRowContext(r.Context(), `SELECT p.id,p.name FROM projects p JOIN repositories x ON x.project_id=p.id WHERE x.canonical=?`, repo).Scan(&id, &name)
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, 404, "project is not resolved; explicitly initialize or bind it first")
-			return
-		}
-		if err != nil {
-			writeError(w, 500, "database error")
-			return
-		}
-	}
-	writeJSON(w, 200, map[string]string{"project_id": id, "name": name, "repository": repo})
 }
 
 type resolveRequest struct {
@@ -610,19 +546,19 @@ func (a *app) resolveProject(w http.ResponseWriter, r *http.Request) {
 	if req.ProjectID != "" {
 		var projectName string
 		if err := a.db.QueryRowContext(r.Context(), `SELECT name FROM projects WHERE id=?`, req.ProjectID).Scan(&projectName); err != nil {
-			writeError(w, 404, "project not found")
+			projectNotFound(w)
 			return
 		}
 		if repo != "" {
 			var boundID string
 			err := a.db.QueryRowContext(r.Context(), `SELECT project_id FROM repositories WHERE canonical=?`, repo).Scan(&boundID)
 			if err == nil && boundID != req.ProjectID {
-				writeError(w, 409, "repository is bound to another project")
+				repositoryConflict(w, "repository is bound to another project")
 				return
 			}
 			if errors.Is(err, sql.ErrNoRows) {
 				if _, err = a.db.ExecContext(r.Context(), `INSERT INTO repositories(canonical,project_id) VALUES(?,?)`, repo, req.ProjectID); err != nil {
-					writeError(w, 409, "could not bind repository")
+					repositoryConflict(w, "could not bind repository")
 					return
 				}
 			} else if err != nil {
@@ -664,7 +600,7 @@ func (a *app) resolveProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if repo != "" {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO repositories(canonical,project_id) VALUES(?,?)`, repo, id); err != nil {
-			writeError(w, 409, "repository is already bound to another project")
+			repositoryConflict(w, "repository is already bound to another project")
 			return
 		}
 	}
@@ -823,7 +759,7 @@ func (a *app) sharedKnowledgeBaseExists(w http.ResponseWriter, r *http.Request, 
 	var exists int
 	err := a.db.QueryRowContext(r.Context(), `SELECT 1 FROM knowledge_bases WHERE id=?`, id).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 404, "shared knowledge base not found")
+		libraryNotFound(w)
 		return false
 	}
 	if err != nil {
@@ -834,15 +770,13 @@ func (a *app) sharedKnowledgeBaseExists(w http.ResponseWriter, r *http.Request, 
 }
 
 type searchRequest struct {
-	Category        string `json:"category"`
-	Sort            string `json:"sort"`
-	ProjectID       string `json:"project_id"`
-	KnowledgeBaseID string `json:"knowledge_base_id"`
-	Query           string `json:"query"`
-	Tag             string `json:"tag"`
-	Limit           int    `json:"limit"`
-	ProjectOnly     bool   `json:"project_only"`
-	View            string `json:"view"`
+	readScope
+	Category string `json:"category"`
+	Sort     string `json:"sort"`
+	Query    string `json:"query"`
+	Tag      string `json:"tag"`
+	Limit    int    `json:"limit"`
+	View     string `json:"view"`
 }
 type searchResult struct {
 	Tags              json.RawMessage `json:"tags"`
@@ -865,8 +799,8 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Query = strings.TrimSpace(req.Query)
-	if req.ProjectID == "" || req.Query == "" {
-		writeError(w, 400, "project_id and query are required")
+	if req.Query == "" {
+		writeAPIHint(w, 400, "QUERY_REQUIRED", "query is required", "Supply keywords or use memory_list to browse.")
 		return
 	}
 	if req.View != "" && req.View != "full" && req.View != "light" {
@@ -874,14 +808,7 @@ func (a *app) searchMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	light := req.View == "light"
-	if !a.projectExists(w, r, req.ProjectID) {
-		return
-	}
-	if req.ProjectOnly && req.KnowledgeBaseID != "" {
-		writeError(w, 400, "project_only cannot be combined with knowledge_base_id")
-		return
-	}
-	if req.KnowledgeBaseID != "" && !a.sharedKnowledgeBaseExists(w, r, req.KnowledgeBaseID) {
+	if !a.resolveReadScope(w, r, &req.readScope) {
 		return
 	}
 	if req.Limit <= 0 || req.Limit > 20 {
@@ -940,17 +867,8 @@ func memorySearchSQL(req searchRequest, terms []string) (string, []any) {
 	base := `SELECT m.id,m.title,m.content,m.summary,m.category,coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.updated_at,
  (SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag))
  FROM memories m ` + join + ` LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status='active' AND `
-	args := []any{}
-	if req.KnowledgeBaseID != "" {
-		base += `m.knowledge_base_id=? AND `
-		args = append(args, req.KnowledgeBaseID)
-	} else if req.ProjectOnly {
-		base += `m.project_id=? AND `
-		args = append(args, req.ProjectID)
-	} else {
-		base += `(m.project_id=? OR m.knowledge_base_id IS NOT NULL) AND `
-		args = append(args, req.ProjectID)
-	}
+	scope, args := req.filter()
+	base += scope + " AND "
 	if tag := strings.TrimSpace(req.Tag); tag != "" {
 		base += `EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?) AND `
 		args = append(args, tag)
@@ -994,7 +912,7 @@ func (a *app) projectExists(w http.ResponseWriter, r *http.Request, id string) b
 	var exists int
 	err := a.db.QueryRowContext(r.Context(), `SELECT 1 FROM projects WHERE id=?`, id).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 404, "project not found")
+		projectNotFound(w)
 		return false
 	}
 	if err != nil {

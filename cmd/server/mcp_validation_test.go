@@ -84,62 +84,20 @@ func TestValidateMCPArgumentsAcceptsValidToolCalls(t *testing.T) {
 	}
 }
 
-func TestMCPRecallToolsGuideSummaryFirstReads(t *testing.T) {
-	descriptions := map[string]string{}
+func TestMCPRecallGuidance(t *testing.T) {
+	for _, rule := range []string{"summary or snippet", "best match first", "Recall never writes", "user request", "project_only=true", "Never broaden", "project_list", "knowledge_base_list", "scope="} {
+		if !strings.Contains(mcpInstructions, rule) {
+			t.Errorf("missing recall rule %s", rule)
+		}
+	}
 	for _, tool := range mcpTools() {
-		name, _ := tool["name"].(string)
-		description, _ := tool["description"].(string)
-		descriptions[name] = description
-	}
-	for _, tc := range []struct {
-		tool     string
-		required []string
-	}{
-		{
-			tool: "memory_search",
-			required: []string{
-				"project_id",
-				"Search only when the user asked to consult MemDock for the current task",
-				"If the summary or snippet already answers the question, answer without memory_get",
-				"same verified project_id",
-				"most relevant result first",
-				"recall never writes",
-			},
-		},
-		{
-			tool: "memory_list",
-			required: []string{
-				"project_id",
-				"List only when the user asked to consult MemDock for the current task",
-				"Use summary or excerpt to decide whether the body is needed",
-				"most relevant id first",
-			},
-		},
-		{
-			tool: "memory_get",
-			required: []string{
-				"same verified project_id",
-				"Read in exactly two cases: the user explicitly asked to read a specific memory ID, or a search/list summary is insufficient",
-				"When the user gives an ID, read that ID directly with the verified project_id without searching first",
-				"read further results only if still insufficient",
-				"Neither case needs a second confirmation",
-				"never read without user authorization",
-				"recall never writes",
-			},
-		},
-	} {
-		description := descriptions[tc.tool]
-		if description == "" {
-			t.Errorf("%s has no description", tc.tool)
-			continue
+		name := tool["name"].(string)
+		desc := tool["description"].(string)
+		if desc == "" {
+			t.Errorf("%s lacks a description", name)
 		}
-		for _, want := range tc.required {
-			if !strings.Contains(description, want) {
-				t.Errorf("%s description missing recall guidance %q", tc.tool, want)
-			}
+		if name == "memory_search" && (!strings.Contains(desc, "query") || !strings.Contains(desc, "project_name") || !strings.Contains(desc, "scope=shared")) {
+			t.Error("search needs a standalone quickstart")
 		}
-	}
-	if strings.Contains(descriptions["memory_get"], "every result") {
-		t.Error("memory_get description still encourages batch reads")
 	}
 }

@@ -60,7 +60,7 @@ func TestMemoryManagementRequiresMatchingProjectScope(t *testing.T) {
 
 	listWithoutProject := httptest.NewRecorder()
 	a.listMemories(listWithoutProject, httptest.NewRequest(http.MethodGet, "/api/v1/memories?knowledge_base_id=missing-kb", nil))
-	if listWithoutProject.Code != http.StatusBadRequest {
+	if listWithoutProject.Code != http.StatusNotFound {
 		t.Fatalf("knowledge-base-only list status=%d body=%s", listWithoutProject.Code, listWithoutProject.Body)
 	}
 	foreignKBWithLocalProject := httptest.NewRecorder()

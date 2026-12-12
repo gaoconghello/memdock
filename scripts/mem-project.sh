@@ -10,15 +10,6 @@ lookup_project() {
     curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/lookup"
 }
 
-select_existing_project() {
-  if [ -z "$remote" ] && [ -z "$project_id" ]; then
-    echo "no binding; select an existing project with MEMDOCK_PROJECT_ID" >&2
-    exit 1
-  fi
-  project=$(lookup_project) || { echo "lookup failed; verify the remote and directory binding" >&2; exit 1; }
-  project_id=$(printf '%s' "$project" | jq -er '.project_id')
-}
-
 repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
 binding_path=${repo:-$(pwd -P)}
 project_name=${MEMDOCK_PROJECT_NAME:-$(basename "$binding_path")}

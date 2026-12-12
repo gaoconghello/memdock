@@ -134,3 +134,93 @@ func TestWebIndexAndStatus(t *testing.T) {
 		t.Fatalf("status: %d %s", status.Code, status.Body)
 	}
 }
+
+func TestMCPReadInstructionsAndSchema(t *testing.T) {
+	a := newMCPTestApp(t)
+	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	req.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	a.mcp(w, req)
+	var reply struct{ Result struct{ Instructions string } }
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"project_lookup", "knowledge_base_list", "memory_search", "memory_get", "project_only", "knowledge_base_id"} {
+		if !strings.Contains(reply.Result.Instructions, word) {
+			t.Errorf("initialize lacks %s", word)
+		}
+	}
+	count := 0
+	for _, tool := range mcpTools() {
+		switch tool["name"] {
+		case "memory_search", "memory_list", "memory_get":
+			count++
+			schema := tool["inputSchema"].(map[string]any)
+			fields := schema["properties"].(map[string]any)
+			if fields["knowledge_base_id"] == nil || fields["project_id"] == nil || fields["project_only"] == nil || schema["anyOf"] == nil {
+				t.Fatalf("missing scope in %v", tool)
+			}
+			for _, field := range readScopeKeys {
+				if fields[field] == nil {
+					t.Errorf("%v missing %s", tool["name"], field)
+				}
+			}
+			for _, key := range schema["required"].([]string) {
+				if key == "project_id" {
+					t.Fatal("library-only calls blocked")
+				}
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatal(count)
+	}
+}
+
+func TestMCPStandaloneLibraryScope(t *testing.T) {
+	a := newMCPTestApp(t)
+	p := createManagementProject(t, a, "local")
+	kb := createSharedKnowledgeBase(t, a, "ops")
+	other := createSharedKnowledgeBase(t, a, "other")
+	insertTestMemory(t, a, "local", p, "", "openclaw", "local-only", "", "2026")
+	insertTestMemory(t, a, "in-scope", "", kb, "openclaw", "expected", "", "2026")
+	insertTestMemory(t, a, "outside", "", other, "openclaw", "other-only", "", "2026")
+	for _, tc := range []struct{ tool, args, key string }{
+		{"memory_search", `"query":"openclaw",`, "results"},
+		{"memory_list", "", "memories"},
+		{"memory_get", `"id":"in-scope",`, "content"},
+	} {
+		for _, extra := range []string{"", `"project_id":"` + p + `",`} {
+			r, err := callMCPToolResult(t, a, tc.tool, "{"+tc.args+extra+`"knowledge_base_id":"`+kb+`"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.key == "content" {
+				if string(r[tc.key]) != `"expected"` {
+					t.Fatal(r)
+				}
+			} else {
+				var items []searchResult
+				if json.Unmarshal(r[tc.key], &items) != nil || len(items) != 1 || items[0].ID != "in-scope" {
+					t.Fatalf("%s: %s", tc.tool, r)
+				}
+			}
+		}
+		for _, scope := range []string{`"project_id":""`, `"knowledge_base_id":"bad"`, `"project_id":"bad","knowledge_base_id":"` + kb + `"`, `"project_only":true,"knowledge_base_id":"` + kb + `"`} {
+			if _, err := callMCPToolResult(t, a, tc.tool, "{"+tc.args+scope+"}"); err == nil {
+				t.Errorf("%s accepted %s", tc.tool, scope)
+			}
+		}
+	}
+	for _, id := range []string{"outside", "local"} {
+		if _, err := callMCPToolResult(t, a, "memory_get", `{"knowledge_base_id":"`+kb+`","id":"`+id+`"}`); err == nil || !strings.Contains(err.Error(), "404") {
+			t.Errorf("read %s: %v", id, err)
+		}
+	}
+	if _, err := callMCPToolResult(t, a, "memory_get", `{"project_id":"`+p+`","project_only":true,"id":"in-scope"}`); err == nil {
+		t.Fatal("project-only read leaked shared content")
+	}
+	if _, err := callMCPToolResult(t, a, "memory_save", `{"knowledge_base_id":"`+kb+`","title":"x","content":"y"}`); err == nil {
+		t.Fatal("library-only write allowed")
+	}
+}

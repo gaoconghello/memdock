@@ -19,7 +19,7 @@ import (
 func (a *app) projectDetail(w http.ResponseWriter, r *http.Request) {
 	var p struct{ ID, Name, CreatedAt, Description, Aliases string }
 	if err := a.db.QueryRowContext(r.Context(), `SELECT id,name,created_at,description,aliases FROM projects WHERE id=?`, r.PathValue("id")).Scan(&p.ID, &p.Name, &p.CreatedAt, &p.Description, &p.Aliases); err != nil {
-		writeError(w, 404, "project not found")
+		projectNotFound(w)
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT canonical FROM repositories WHERE project_id=? ORDER BY canonical`, p.ID)
@@ -65,7 +65,7 @@ func (a *app) bindRepository(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err = a.db.ExecContext(r.Context(), `INSERT INTO repositories(canonical,project_id) VALUES(?,?)`, repo, id)
 	if err != nil {
-		writeError(w, 409, "repository is already bound or could not be bound")
+		repositoryConflict(w, "repository is already bound or could not be bound")
 		return
 	}
 	writeJSON(w, 201, map[string]string{"repository": repo, "project_id": id})
@@ -105,7 +105,7 @@ func (a *app) updateRepositoryBinding(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var constraint *sqlite.Error
 		if errors.As(err, &constraint) && constraint.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
-			writeError(w, 409, "new repository is already bound")
+			repositoryConflict(w, "new repository is already bound")
 			return
 		}
 		writeError(w, 500, "database error")
@@ -168,7 +168,7 @@ func (a *app) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var exists int
 	if err := tx.QueryRowContext(r.Context(), `SELECT 1 FROM projects WHERE id=?`, id).Scan(&exists); err != nil {
-		writeError(w, 404, "project not found")
+		projectNotFound(w)
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE project_id=?)`, id); err != nil {
@@ -286,7 +286,7 @@ func (a *app) updateKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 	req.Name = strings.TrimSpace(req.Name)
 	var oldName string
 	if err := a.db.QueryRowContext(r.Context(), `SELECT name FROM knowledge_bases WHERE id=?`, r.PathValue("id")).Scan(&oldName); err != nil {
-		writeError(w, 404, "shared knowledge base not found")
+		libraryNotFound(w)
 		return
 	}
 	if req.Name == "" {
@@ -318,7 +318,7 @@ func (a *app) deleteKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 	}
 	var exists int
 	if err := a.db.QueryRowContext(r.Context(), `SELECT 1 FROM knowledge_bases WHERE id=?`, r.PathValue("id")).Scan(&exists); err != nil {
-		writeError(w, 404, "shared knowledge base not found")
+		libraryNotFound(w)
 		return
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -348,14 +348,11 @@ func (a *app) deleteKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 	queryParams := r.URL.Query()
-	projectID := queryParams.Get("project_id")
-	kbID := queryParams.Get("knowledge_base_id")
-	projectOnly := queryParams.Get("project_only") == "true"
+	selection := readScopeFromQuery(queryParams)
 	status := queryParams.Get("status")
 	tag := strings.TrimSpace(queryParams.Get("tag"))
 	view := queryParams.Get("view")
-	if projectID == "" {
-		writeError(w, 400, "project_id is required")
+	if !a.resolveReadScope(w, r, &selection) {
 		return
 	}
 	if view != "" && view != "full" && view != "light" {
@@ -363,21 +360,11 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	light := view == "light"
-	if !a.projectExists(w, r, projectID) {
-		return
-	}
 	if status == "" {
 		status = "active"
 	}
 	if status != "active" && status != "deleted" {
 		writeError(w, 400, "status must be active or deleted")
-		return
-	}
-	if projectOnly && kbID != "" {
-		writeError(w, 400, "project_only cannot be combined with knowledge_base_id")
-		return
-	}
-	if kbID != "" && !a.sharedKnowledgeBaseExists(w, r, kbID) {
 		return
 	}
 	limit := 200
@@ -396,7 +383,7 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 		var err error
 		cursorUpdatedAt, cursorID, err = decodeMemoryCursor(cursor)
 		if err != nil {
-			writeError(w, 400, "invalid cursor")
+			writeAPIHint(w, 400, "INVALID_CURSOR", "invalid cursor", "Pass the previous next_cursor unchanged, or omit cursor to restart the same query.")
 			return
 		}
 		paginated = true
@@ -407,18 +394,13 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 	} else {
 		columns += `m.content,`
 	}
-	columns += `m.category,m.status,m.created_at,m.updated_at,COALESCE((SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag)), '[]') FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status=? AND (m.project_id=? OR m.knowledge_base_id IS NOT NULL)`
-	args := []any{status, projectID}
+	columns += `m.category,m.status,m.created_at,m.updated_at,COALESCE((SELECT json_group_array(tag) FROM (SELECT tag FROM memory_tags WHERE memory_id=m.id ORDER BY tag)), '[]') FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.status=?`
+	scope, scopeArgs := selection.filter()
+	columns += " AND " + scope
+	args := append([]any{status}, scopeArgs...)
 	if category := strings.TrimSpace(queryParams.Get("category")); category != "" {
 		columns += " AND m.category=?"
 		args = append(args, category)
-	}
-	if projectOnly {
-		columns = strings.Replace(columns, `(m.project_id=? OR m.knowledge_base_id IS NOT NULL)`, `m.project_id=?`, 1)
-	}
-	if kbID != "" {
-		columns += ` AND m.knowledge_base_id=?`
-		args = append(args, kbID)
 	}
 	if tag != "" {
 		columns += ` AND EXISTS(SELECT 1 FROM memory_tags t WHERE t.memory_id=m.id AND t.tag=?)`
@@ -470,14 +452,19 @@ func (a *app) listProjectMemories(w http.ResponseWriter, r *http.Request) {
 	a.listMemories(w, r)
 }
 func (a *app) getMemory(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project_id")
-	if !a.memoryAccessible(w, r, r.PathValue("id"), projectID) {
+	selection := readScopeFromQuery(r.URL.Query())
+	if !a.resolveReadScope(w, r, &selection) {
 		return
 	}
+	scope, scopeArgs := selection.filter()
 	var project, kb, kbName, kbKind, title, content, summary, category, state, created, updated string
-	err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.content,m.summary,m.category,m.status,m.created_at,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.id=?`, r.PathValue("id")).Scan(&project, &kb, &kbName, &kbKind, &title, &content, &summary, &category, &state, &created, &updated)
+	err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(m.project_id,''),coalesce(m.knowledge_base_id,''),CASE WHEN m.knowledge_base_id IS NULL THEN coalesce(p.name,'') ELSE k.name END,CASE WHEN m.knowledge_base_id IS NULL THEN 'project' ELSE 'shared' END,m.title,m.content,m.summary,m.category,m.status,m.created_at,m.updated_at FROM memories m LEFT JOIN knowledge_bases k ON k.id=m.knowledge_base_id LEFT JOIN projects p ON p.id=m.project_id WHERE m.id=? AND `+scope, append([]any{r.PathValue("id")}, scopeArgs...)...).Scan(&project, &kb, &kbName, &kbKind, &title, &content, &summary, &category, &state, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeAPIHint(w, 404, "MEMORY_NOT_FOUND", "memory not found", "Use the result id and the original search scope. Do not expand the scope.")
+		return
+	}
 	if err != nil {
-		writeError(w, 404, "memory not found")
+		writeError(w, 500, "database error")
 		return
 	}
 	item := map[string]any{"id": r.PathValue("id"), "project_id": project, "knowledge_base_id": kb, "knowledge_base_name": kbName, "knowledge_base_type": kbKind, "title": title, "content": content, "summary": summary, "category": category, "status": state, "created_at": created, "updated_at": updated, "tags": a.memoryTags(r, r.PathValue("id"))}
@@ -697,7 +684,7 @@ func (a *app) moveMemory(w http.ResponseWriter, r *http.Request) {
 		var sourceProjectExists int
 		err = tx.QueryRowContext(r.Context(), `SELECT 1 FROM projects WHERE id=?`, req.ProjectID).Scan(&sourceProjectExists)
 		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, 404, "project not found")
+			projectNotFound(w)
 			return
 		}
 		if err != nil {
