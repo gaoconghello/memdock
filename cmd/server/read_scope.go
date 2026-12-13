@@ -23,7 +23,7 @@ func readScopeFromQuery(q url.Values) readScope {
 		KnowledgeBaseID: q.Get("knowledge_base_id"), KnowledgeBaseName: q.Get("knowledge_base_name"), ProjectOnly: q.Get("project_only") == "true", Scope: q.Get("scope")}
 }
 
-const missingReadScope = "Supply project_id, project_name or repository. For a named library use knowledge_base_id or knowledge_base_name. Use scope=shared only for authorized public knowledge. Otherwise ask the user to choose from project_list."
+const missingReadScope = "Use repository for Git, or the directory binding (project_id) or non-Git folder basename (project_name). For a named library use knowledge_base_id or knowledge_base_name. Ask the user on ambiguity. Never iterate over project_list."
 
 func writeAPIHint(w http.ResponseWriter, status int, code, msg, hint string) {
 	writeJSON(w, status, map[string]string{"error": msg, "code": code, "hint": hint})
@@ -34,7 +34,7 @@ func repositoryConflict(w http.ResponseWriter, msg string) {
 }
 
 func projectNotFound(w http.ResponseWriter) {
-	writeAPIHint(w, 404, "PROJECT_NOT_FOUND", "project not found", "Use project_list to verify the ID. For reads pass a name or alias as project_name, or use project_lookup(name).")
+	writeAPIHint(w, 404, "PROJECT_NOT_FOUND", "project not found", "Verify project_id with project_lookup. For a name use project_name. If the directory is unmatched ask the user, never try other projects.")
 }
 
 func libraryNotFound(w http.ResponseWriter) {

@@ -10,7 +10,14 @@ lookup_project() {
     curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/lookup"
 }
 
-repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
+# Only fall back to a directory name when this is genuinely outside Git.
+if ! repo=$(git rev-parse --show-toplevel 2>/dev/null); then
+  error=$(LC_ALL=C git rev-parse --show-toplevel 2>&1 || true)
+  case "$error" in
+    "fatal: not a git repository"*) repo="" ;;
+    *) echo "Cannot determine Git root. Check Git or explicitly select a project." >&2; exit 1 ;;
+  esac
+fi
 binding_path=${repo:-$(pwd -P)}
 project_name=${MEMDOCK_PROJECT_NAME:-$(basename "$binding_path")}
 project_id=${MEMDOCK_PROJECT_ID:-}

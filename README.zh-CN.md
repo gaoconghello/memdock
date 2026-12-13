@@ -72,7 +72,7 @@ MEMDOCK_URL=http://localhost:8080 ./scripts/mem-save.sh \
 默认明确要求查询才读取。要开启自动检索，可在个人 Agent 指令中写入“允许在项目 X 中处理复杂任务或接续历史决策时，按需只读查询该项目的 MemDock 记忆”。替换 X 为明确项目，移除此指令即可关闭。该约定由 Agent 执行，服务端不保存偏好。自动查询须传 `project_only:true`，不包括列举全部记忆、共享库或任何写入。
 
 - 在管理页“项目设置与仓库关联 → 编辑项目”维护描述和别名。也可使用 `PATCH /api/v1/projects/{id}`，仅提交需要修改的 `name`、`description` 或 `aliases`（字符串数组）。空数组清除别名。
-- 明确指定项目时，使用 `project_lookup({"name":"名称或别名"})` 精确查找，多个候选返回 409，再用 `project_list` 请用户选择。只传目标 ID 或名称，不附当前仓库。默认逐个核实 Git Remote 和本地绑定，冲突时停止。无远端时验证目录绑定，查询不会创建项目。
+- 明确指定项目时，使用 `project_lookup({"name":"名称或别名"})` 精确查找，多个候选返回 409，再用 `project_list` 请用户选择。只传目标 ID 或名称，不附当前仓库。Git 仓库优先使用远端地址，已有本地绑定时交叉验证。Git 无远端时只接受已有绑定或用户明确选择。非 Git 目录先用本地绑定，否则用当前物理目录名精确匹配唯一已有项目或别名。无法确定或冲突时询问用户，不设置默认项目，不遍历其他项目或共享库。查询不会创建项目。
 - `memory_search` 对标题、概要、正文和标签做空格分词的 AND 匹配。默认优先完整标题、字段命中和长词 BM25，相关性相同时优先项目，再按更新时间。传 `sort:"updated_at"` 可按最近更新排序。搜索和列表都支持 `category`、`tag` 精确筛选，`project_only:true` 与指定共享库互斥。
 - 将脚本与 `mem-project.sh`、`mem-read-scope.sh` 一起安装。单次选择用 `MEMDOCK_PROJECT_ID` 或 `MEMDOCK_REPOSITORY`（无凭据远端地址）。查询支持 `MEMDOCK_PROJECT_ONLY=true`、`MEMDOCK_CATEGORY`、`MEMDOCK_TAG` 和 `MEMDOCK_KNOWLEDGE_BASE_ID`，搜索还支持 `MEMDOCK_SORT=updated_at`。
 - 升级前备份 SQLite。首次启动自动升级至 schema 8，并在事务内为旧记忆重建索引。旧版程序无法直接打开升级后的库。同步更新客户端 Skills 并刷新 MCP 工具列表。
@@ -232,7 +232,7 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 
 ```json
 {
-  "description": "查记忆直接用 memory_search，按用户指定的项目、仓库或共享库选择范围。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
+  "description": "查记忆直接用 memory_search。未指定时按当前 Git 远端和目录绑定查询，仅非 Git 且无绑定时用目录名作为 project_name。不得遍历项目或库。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
@@ -241,6 +241,13 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
     "memory_get": "direct"
   }
 }
+```
+
+Pi 配合 pi-mcp-adapter 使用时，在仓库根目录用 PowerShell 安装目录识别扩展，随后重启 Pi。扩展提供范围参数并拦截与当前目录不符的读取，不主动触发查询。项目查询仍默认包含共享结果，仅查项目时传 `project_only:true`。
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME/.pi/agent/extensions" | Out-Null
+Copy-Item extensions/memdock-directory.ts "$HOME/.pi/agent/extensions/"
 ```
 
 ### 只读查询范围
@@ -256,7 +263,7 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 
 项目默认包含共享库。原有 `project_id`、`knowledge_base_id` 仍可用。仓库可与项目 ID 同传校验，项目名称与 ID 或仓库互斥。库名与库 ID 二选一。项目与库同时提供时两者均须匹配，结果仅限该库。`project_only:true` 不能与库混用。`scope:"shared"` 不包含项目记录，禁止与其他范围组合。没有范围时不执行检索。写入仍需项目 ID。
 
-定位失败时检查 `code` 和 `hint`，重名时根据 409 的 `candidates` 请用户选 ID。部分客户端会在发出请求前自行校验参数，此时服务端无法返回提示。没有 Git 或目录绑定时请明确指定范围，不自动改查共享库。
+定位失败时检查 `code` 和 `hint`，重名时根据 409 的 `candidates` 请用户选 ID。部分客户端会在发出请求前自行校验参数，此时服务端无法返回提示。目录名无匹配时询问用户，不自动改查共享库。
 
 搜索和列表脚本支持 `MEMDOCK_PROJECT_NAME`、`MEMDOCK_KNOWLEDGE_BASE_NAME`、`MEMDOCK_SCOPE=shared`。单次调用设置即可。脚本使用 curl 7.76+ 的 `--fail-with-body` 保留错误提示。
 

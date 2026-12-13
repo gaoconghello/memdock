@@ -215,7 +215,7 @@ Point the MCP client at the Streamable HTTP endpoint `/mcp` on the same server. 
 
 `memory_search` and `memory_list` return lightweight metadata (ID, title, summary, source, tags) instead of full content; search adds a bounded snippet around the match, and list adds an `excerpt` only for older memories without a summary. `memory_list` defaults to 20 items and accepts `limit` (maximum 50) plus the returned `next_cursor` as `cursor`. Call `memory_get` with `id` and the same scope, including any `project_only` setting. `memory_save` and `memory_update` accept an optional agent-written `summary` (up to 500 bytes); changing content without a new summary clears the old one.
 
-For project identification, the client determines its own Git remote and can pass `repository` directly on reads or use `project_lookup` to verify a binding. Verify the project ID against the current directory binding or explicit user selection; do not guess from names. Private mode reads are unauthenticated and writes require the shared secret. Secure mode requires the same shared secret on all requests.
+For project identification, the client determines its own Git remote and can pass `repository` directly on reads or use `project_lookup` to verify a binding. Check all remotes against any local binding. A checkout without a remote needs a binding or explicit user selection. Outside Git, use the directory binding or, if unbound, the physical folder basename as project_name for a unique exact match. Ask on ambiguity or conflict. Never use a fixed default or iterate through projects and libraries. Private mode reads are unauthenticated and writes require the shared secret. Secure mode requires the same shared secret on all requests.
 
 Pi:
 
@@ -228,7 +228,7 @@ The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l
 
 ```json
 {
-  "description": "Use memory_search directly with a project, repository or library. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
+  "description": "Use memory_search directly. Unless explicitly scoped, use the current Git remote and binding. Only outside Git without a binding use the folder basename as project_name. Never iterate projects or libraries. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
@@ -239,9 +239,16 @@ The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l
 }
 ```
 
+For Pi with pi-mcp-adapter, install the local directory guard from the repository root in PowerShell and restart Pi. It supplies scope parameters and blocks mismatched reads. It does not trigger searches. Project searches still include shared results unless project_only is true.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME/.pi/agent/extensions" | Out-Null
+Copy-Item extensions/memdock-directory.ts "$HOME/.pi/agent/extensions/"
+```
+
 ### Read scopes
 
-Search, list and get accept an existing ID, a user-specified `project_name` (exact name or alias), a bound Git `repository`, or an exact `knowledge_base_name` directly. For example, `memory_search({"knowledge_base_name":"ops","query":"openclaw"})` searches only that library. Pass `scope:"shared"` alone as scope only when the user requests all shared libraries. This excludes project data. Never fall back to shared search without authorization.
+Search, list and get accept an existing ID, a `project_name` (exact name or alias), a bound Git `repository`, or an exact `knowledge_base_name` directly. For example, `memory_search({"knowledge_base_name":"ops","query":"openclaw"})` searches only that library. Pass `scope:"shared"` alone as scope only when the user requests all shared libraries. This excludes project data. Never fall back to shared search without authorization.
 
 A project includes shared libraries unless `project_only:true`. A repository plus a bound project ID must agree. Do not combine a project name with other project selectors or a library name with its ID. When a project and library are provided both must exist and only the library is read. Writes still require a verified project ID. Follow `hint` for scope errors and ask the user to choose from `candidates` on 409. Client-side validation can occur before a request reaches the server.
 

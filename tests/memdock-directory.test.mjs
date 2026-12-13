@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import register from "../extensions/memdock-directory.ts";
+
+test("Pi scopes reads to the physical directory or verified checkout", t => {
+  const tmp = mkdtempSync(join(tmpdir(), "memdock-scope-"));
+  const old = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = tmp;
+  t.after(() => {
+    if (old === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = old;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const ctx = { cwd: join(tmp, "gaoco") };
+  mkdirSync(ctx.cwd);
+  const hooks = {};
+  register({ on: (name, fn) => { hooks[name] = fn; }, getActiveTools: () => ["memdock_memory_search"] });
+  const start = (prompt = "查 MemDock openclaw 登录") => hooks.before_agent_start({ prompt, systemPrompt: "" }, ctx);
+  const blocked = (input, toolName = "memdock_memory_search") => !!hooks.tool_call({ toolName, input }, ctx)?.block;
+  const result = (toolName, input, data) => hooks.tool_result({
+    toolName, input, content: [{ type: "text", text: JSON.stringify(data) }],
+  });
+  const folder = { project_name: "gaoco" };
+  assert.match(start().systemPrompt, /"project_name":"gaoco"/);
+  assert.equal(blocked(folder), false);
+  for (const input of [{ project_id: "prj_a" }, { project_name: "openclaw" }, { knowledge_base_id: "kb_b" }, { scope: "shared" }])
+    assert.equal(blocked(input), true);
+  assert.equal(blocked({ server: "memdock", tool: "memory_search", args: '{"project_id":"prj_a"}' }, "mcp"), true);
+  result("memdock_memory_search", folder, { results: [{ id: "mem_a", project_id: "prj_a" }] });
+  const get = { id: "mem_a", project_id: "prj_a" };
+  assert.equal(blocked(get, "memdock_memory_get"), false);
+  assert.equal(blocked({ ...get, project_id: "prj_b" }, "memdock_memory_get"), true);
+  start();
+  assert.equal(blocked(get, "memdock_memory_get"), true);
+  start("查 MemDock 的 pulse 项目");
+  assert.equal(blocked({ project_name: "pulse" }), false);
+
+  const git = (...args) => execFileSync("git", args, { cwd: ctx.cwd, encoding: "utf8" }).trim();
+  git("init", "-q");
+  start();
+  assert.equal(blocked(folder), true);
+  const dir = join(tmp, "memdock", "projects");
+  mkdirSync(dir, { recursive: true });
+  const key = createHash("sha256").update(git("rev-parse", "--show-toplevel")).digest("hex").slice(0, 32);
+  writeFileSync(join(dir, key), "prj_a");
+  start();
+  assert.equal(blocked({ project_id: "prj_a" }), false);
+  const origin = "https://example.org/team/repo.git";
+  git("remote", "add", "origin", origin.replace("//", "//user:secret@"));
+  ctx.cwd = join(realpathSync(ctx.cwd), "nested");
+  mkdirSync(ctx.cwd);
+  assert.doesNotMatch(start().systemPrompt, /secret/);
+  assert.equal(blocked(folder), true);
+  assert.equal(blocked({ repository: origin }), true);
+  assert.equal(blocked({ repository: origin, project_id: "prj_a" }), false);
+  const other = "example.org:team/repo.git";
+  git("remote", "add", "mirror", "git@" + other);
+  start();
+  const lookup = (repository, project_id) => result("memdock_project_lookup", { repository }, { project_id });
+  lookup(origin, "prj_a");
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  lookup(other, "prj_b");
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  start();
+  lookup(origin, "prj_b");
+  lookup(other, "prj_b");
+  assert.equal(blocked({ project_id: "prj_b" }), true);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  start();
+  lookup(origin, "prj_a");
+  lookup(other, "prj_a");
+  assert.equal(blocked({ project_id: "prj_a" }), false);
+});

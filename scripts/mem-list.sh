@@ -4,7 +4,7 @@ set -eu
 . "$(dirname "$0")/mem-read-scope.sh"
 curl --fail-with-body -sSG -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" \
   --data-urlencode "scope=${MEMDOCK_SCOPE:-}" \
-  --data-urlencode "project_name=${MEMDOCK_PROJECT_NAME:-}" \
+  --data-urlencode "project_name=$read_project_name" \
   --data-urlencode "repository=$remote" \
   --data-urlencode "knowledge_base_name=${MEMDOCK_KNOWLEDGE_BASE_NAME:-}" \
   --data-urlencode "project_id=$project_id" \
