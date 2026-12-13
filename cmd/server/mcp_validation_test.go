@@ -85,7 +85,7 @@ func TestValidateMCPArgumentsAcceptsValidToolCalls(t *testing.T) {
 }
 
 func TestMCPRecallGuidance(t *testing.T) {
-	for _, rule := range []string{"memory_list for inventory", "until absent", "at most 3 searches per topic", "Stop on a relevant hit", "summary or snippet", "best match first", "Recall never writes", "user request", "project_only=true", "Never broaden", "project_list", "knowledge_base_list", "scope="} {
+	for _, rule := range []string{"404 REPOSITORY_NOT_BOUND", "repository alone", "memory_list for inventory", "until absent", "at most 3 searches per topic", "Stop on a relevant hit", "summary or snippet", "best match first", "Recall never writes", "user request", "project_only=true", "Never broaden", "project_list", "knowledge_base_list", "scope="} {
 		if !strings.Contains(mcpInstructions, rule) {
 			t.Errorf("missing recall rule %s", rule)
 		}

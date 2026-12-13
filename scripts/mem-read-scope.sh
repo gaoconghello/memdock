@@ -4,6 +4,7 @@ project_id=${MEMDOCK_PROJECT_ID:-}
 remote=""
 read_project_name=${MEMDOCK_PROJECT_NAME:-}
 if [ -z "${MEMDOCK_PROJECT_NAME:-}${MEMDOCK_KNOWLEDGE_BASE_ID:-}${MEMDOCK_KNOWLEDGE_BASE_NAME:-}${MEMDOCK_SCOPE:-}" ]; then
+  memdock_read_only=true
   . "$(dirname "$0")/mem-project.sh"
   if [ -z "$remote" ] && [ -z "$project_id" ]; then
     if [ -n "$repo" ]; then

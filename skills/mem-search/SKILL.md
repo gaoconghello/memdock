@@ -22,7 +22,7 @@ description: 用户要求查询 MemDock 历史记忆，或已明确开启当前�
 | 明确要查全部共享资料 | `{"scope":"shared","query":"openclaw 登录"}` |
 
 - 用户给出项目 ID 或库 ID 时，直接使用 `project_id` 或 `knowledge_base_id`。显式选择其他项目时不附带当前仓库。项目查询默认包含共享库。指定库时仅查该库，不与 `project_only` 混用。若用户同时指定项目和库，两者都要核实。全共享库范围必须单独使用。
-- 未指定范围时，在任务实际目录取得 Git Remote 与本地绑定。单远端去除凭据后传 `repository`，已有绑定时同时传 `project_id` 交叉验证。多远端先逐一调用 `project_lookup`，全部一致才继续。Git 无远端时仅使用已有绑定，未绑定就询问。绑定文件为 `${XDG_CONFIG_HOME:-$HOME/.config}/memdock/projects/<路径 SHA-256 前 32 位>`，路径取 Git 根目录或无 Git 时的物理目录，不含换行。
+- 未指定范围时，在任务实际目录取得 Git Remote 与本地绑定。单远端去除凭据后传 `repository`，已有绑定时同时传 `project_id` 交叉验证。多远端查询时对每个远端单独调用一次 `project_lookup`，只传 `repository`。仅忽略明确返回 404 且错误码为 `REPOSITORY_NOT_BOUND` 的远端。所有远端核实完后，若已绑定结果只有一个项目 ID 且与已有目录绑定一致，直接按该 ID 读取。全部未绑定或存在冲突时请用户选择，网络或鉴权失败时停止自动选择。Pi 中发生连接失败时仅尝试一次 `mcp({connect:"memdock"})`，成功后继续原只读请求。仍失败时报告错误，不使用 Shell 绕过，不重复尝试相同参数或变换地址。Git 无远端时仅使用已有绑定，未绑定就询问。绑定文件为 `${XDG_CONFIG_HOME:-$HOME/.config}/memdock/projects/<路径 SHA-256 前 32 位>`，路径取 Git 根目录或无 Git 时的物理目录，不含换行。
 - “查 MemDock 里 OpenClaw 服务器的登录方式”中的 OpenClaw 是主题。非 Git 目录先用本地绑定，未绑定时用物理目录末级名称精确匹配已有项目或别名。例如在 `C:\Users\gaoco` 传 `{"project_name":"gaoco","query":"openclaw 登录"}`。名称随目录变化，不设置默认项目。无法唯一确定时询问用户，未命中也不得遍历其他项目或共享库。
 - 遇到错误先读 `hint`。重名时展示 `candidates` 让用户选择，再用返回的 ID 重试。绑定冲突时停下核实。旧版工具参数不支持名称或仓库直查时，先调用 `project_lookup` 或 `knowledge_base_list`，按已加载的参数要求传 ID。
 

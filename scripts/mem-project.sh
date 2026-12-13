@@ -44,14 +44,37 @@ elif [ -n "$repo" ]; then
     remote=$(git -C "$repo" remote get-url "$remotes")
     remote=$(clean_remote "$remote")
   elif [ "$count" -gt 1 ]; then
-    # Each subsequent lookup must agree with the first one and any local binding.
+    matched_remote=""
+    # For reads, look up each remote alone. A combined repository/ID lookup
+    # returns the same 404 for mismatches as it does for an unbound remote.
     while IFS= read -r remote_name; do
       remote=$(git -C "$repo" remote get-url "$remote_name")
       remote=$(clean_remote "$remote")
+      if [ "$memdock_read_only" = true ]; then
+        reply=$(jq -nc --arg repository "$remote" '{repository:$repository}' |
+          curl -sS -w '%{http_code}' -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/projects/lookup") || exit 1
+        body=${reply%???}
+        case "${reply#"$body"}" in
+          404) if printf '%s' "$body" | jq -e '.code=="REPOSITORY_NOT_BOUND"' >/dev/null; then continue; fi
+               echo "Repository lookup failed (404)." >&2; exit 1 ;;
+          200) candidate=$(printf '%s' "$body" | jq -er '.project_id | select(type=="string" and length>0)') || exit 1 ;;
+          *) echo "Repository lookup failed. Stop and check the connection or credentials." >&2; exit 1 ;;
+        esac
+        if [ -n "$project_id" ] && [ "$candidate" != "$project_id" ]; then
+          echo "conflicting remotes or directory binding; select MEMDOCK_PROJECT_ID" >&2; exit 1
+        fi
+        matched_remote=$remote
+        project_id=$candidate
+        continue
+      fi
       project=$(lookup_project) || { echo "conflicting or unknown remotes; select MEMDOCK_REPOSITORY or MEMDOCK_PROJECT_ID" >&2; exit 1; }
       project_id=$(printf '%s' "$project" | jq -er '.project_id')
     done <<EOF
 $remotes
 EOF
+    if [ "$memdock_read_only" = true ]; then
+      [ -n "$matched_remote" ] || { echo "No bound remote. Select MEMDOCK_PROJECT_ID." >&2; exit 1; }
+      remote=$matched_remote
+    fi
   fi
 fi

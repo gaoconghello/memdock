@@ -11,6 +11,7 @@ title=$1
 content=$2
 summary=${MEMDOCK_SUMMARY:-}
 tags_json=$(jq -cn --arg tags "${3:-}" 'if $tags=="" then [] else $tags|split(",") end')
+memdock_read_only=false
 . "$(dirname "$0")/mem-project.sh"
 if [ "$secure_mode" != true ] && [ -z "$remote" ] && [ -z "$project_id" ]; then
   matches=$(curl -fsS -H "X-MemDock-Write-Secret: ${MEMDOCK_WRITE_SECRET:-}" "$MEMDOCK_URL/api/v1/projects" | jq -c --arg name "$project_name" '[.projects[] | select(.name==$name or ((.aliases // []) | index($name)!=null))]')

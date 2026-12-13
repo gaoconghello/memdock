@@ -66,7 +66,7 @@ test("Pi scopes reads to the physical directory or verified checkout", t => {
   assert.equal(blocked(folder), true);
   assert.equal(blocked({ repository: origin }), true);
   assert.equal(blocked({ repository: origin, project_id: "prj_a" }), false);
-  const other = "example.org:team/repo.git";
+  const other = "gitee.com:team/repo.git";
   git("remote", "add", "mirror", "git@" + other);
   start();
   const lookup = (repository, project_id) => result("memdock_project_lookup", { repository }, { project_id });
@@ -83,4 +83,67 @@ test("Pi scopes reads to the physical directory or verified checkout", t => {
   lookup(origin, "prj_a");
   lookup(other, "prj_a");
   assert.equal(blocked({ project_id: "prj_a" }), false);
+
+  const unbound = (repository, extra = {}) => hooks.tool_result({
+    toolName: "memdock_project_lookup", input: { repository, ...extra }, isError: true,
+    content: [{ type: "text", text: 'Error: MemDock API returned 404: {"code":"REPOSITORY_NOT_BOUND"}' }],
+  });
+  const choose = (answer, cancelled = false) => hooks.tool_result({
+    toolName: "ask_user_question", content: [], details: { cancelled, answers: [{ question: "MemDock 选择 prj_a 或 prj_b？", answer }] },
+  });
+  start();
+  lookup(origin, "prj_a");
+  unbound(other, { project_id: "prj_a" });
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  const hint = unbound(other);
+  assert.match(hint.content[0].text, /prj_a/);
+  assert.equal(blocked({ project_id: "prj_a" }, "memdock_memory_list"), false);
+  assert.equal(blocked({ repository: origin }), false);
+  assert.equal(blocked({ repository: other }), true);
+  assert.equal(blocked({ repository: other }, "memdock_project_lookup"), true);
+  start();
+  unbound(origin);
+  unbound(other);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  start();
+  lookup(origin, "prj_a");
+  lookup(other, "prj_b");
+  choose("prj_b", true);
+  choose("先绑定其他仓库");
+  assert.equal(blocked({ project_id: "prj_b" }), true);
+  choose("不使用 prj_b");
+  assert.equal(blocked({ project_id: "prj_b" }), true);
+  choose("仅用 gitee 项目范围查询（推荐）");
+  assert.equal(blocked({ project_id: "prj_b" }), false);
+  start();
+  lookup(origin, "prj_a");
+  lookup(other, "prj_b");
+  choose("仅查询 prj_b");
+  assert.equal(blocked({ project_id: "prj_b" }), false);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  start();
+  assert.equal(blocked({ project_id: "prj_b" }), true);
+  lookup(origin, "prj_a");
+  const failed = () => hooks.tool_result({ toolName: "memdock_project_lookup", input: { repository: other },
+    details: { server: "memdock", error: "server_unavailable" }, isError: false, content: [] });
+  assert.match(failed().content[0].text, /connect/);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  const connect = { connect: "memdock" };
+  assert.equal(blocked(connect, "mcp"), false);
+  hooks.tool_result({ toolName: "mcp", input: connect, details: { server: "memdock", mode: "list" } });
+  assert.equal(blocked({ repository: other }, "memdock_project_lookup"), false);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  assert.match(failed().content[0].text, /停止/);
+  assert.equal(blocked(connect, "mcp"), true);
+  assert.equal(blocked({ repository: other }, "memdock_project_lookup"), true);
+  start();
+  failed();
+  assert.equal(blocked(connect, "mcp"), false);
+  const unavailable = hooks.tool_result({ toolName: "mcp", input: connect, isError: false,
+    details: { server: "memdock", error: "connect_failed" } });
+  assert.match(unavailable.content[0].text, /停止/);
+  assert.equal(blocked(connect, "mcp"), true);
+  assert.equal(blocked({ project_id: "prj_a" }), true);
+  start();
+  assert.equal(blocked({ repository: other }, "memdock_project_lookup"), false);
 });

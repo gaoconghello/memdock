@@ -117,7 +117,7 @@ func (a *app) findProject(w http.ResponseWriter, r *http.Request, req resolveReq
 	case repo != "":
 		err = a.db.QueryRowContext(r.Context(), `SELECT p.id,p.name FROM projects p JOIN repositories x ON x.project_id=p.id WHERE x.canonical=?`, repo).Scan(&p.ID, &p.Name)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && req.ProjectID != "" && p.ID != req.ProjectID) {
-			writeAPIHint(w, 404, "REPOSITORY_NOT_BOUND", "repository is not bound to selected project", "Verify the Git remote and directory binding using project_lookup. Ask on conflict. Do not create or bind during recall.")
+			writeAPIHint(w, 404, "REPOSITORY_NOT_BOUND", "repository is not bound to selected project", "Check each remote using project_lookup(repository) alone. A supplied project_id can also cause this mismatch. Never create or bind during recall.")
 			return p, false
 		}
 	case req.ProjectID != "":
