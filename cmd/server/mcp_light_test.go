@@ -265,3 +265,29 @@ func TestMCPListPayloadStaysLightWithManyLongMemories(t *testing.T) {
 	t.Logf("30 long memories (~%d bytes each): HTTP full list default=%d bytes; MCP memory_list response (default 20, text+structuredContent)=%d bytes",
 		len(longBody), full.Body.Len(), len(mcpBody))
 }
+
+func TestMCPListFullLastPage(t *testing.T) {
+	a := newMCPTestApp(t)
+	project := createManagementProject(t, a, "full-page")
+	args := `{"project_id":"` + project + `","project_only":true,"limit":50}`
+	for i := 0; i < 51; i++ {
+		insertTestMemory(t, a, fmt.Sprintf("row-%02d", i), project, "", "Title", "Body", "Summary", "2026-04-01T00:00:00Z")
+		if i < 49 {
+			continue
+		}
+		page, err := callMCPToolResult(t, a, "memory_list", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(page["memories"], &items); err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 50 {
+			t.Fatal("expected 50 rows")
+		}
+		if _, more := page["next_cursor"]; more != (i == 50) {
+			t.Fatalf("rows=%d, next_cursor present=%v", i+1, more)
+		}
+	}
+}

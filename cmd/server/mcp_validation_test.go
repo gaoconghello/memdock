@@ -85,7 +85,7 @@ func TestValidateMCPArgumentsAcceptsValidToolCalls(t *testing.T) {
 }
 
 func TestMCPRecallGuidance(t *testing.T) {
-	for _, rule := range []string{"summary or snippet", "best match first", "Recall never writes", "user request", "project_only=true", "Never broaden", "project_list", "knowledge_base_list", "scope="} {
+	for _, rule := range []string{"memory_list for inventory", "until absent", "at most 3 searches per topic", "Stop on a relevant hit", "summary or snippet", "best match first", "Recall never writes", "user request", "project_only=true", "Never broaden", "project_list", "knowledge_base_list", "scope="} {
 		if !strings.Contains(mcpInstructions, rule) {
 			t.Errorf("missing recall rule %s", rule)
 		}
@@ -95,6 +95,9 @@ func TestMCPRecallGuidance(t *testing.T) {
 		desc := tool["description"].(string)
 		if desc == "" {
 			t.Errorf("%s lacks a description", name)
+		}
+		if name == "memory_list" && (!strings.Contains(desc, "next_cursor") || !strings.Contains(desc, "project_only=true") || strings.Contains(desc, "Never enumerate")) {
+			t.Error("list must explain how to browse a complete project")
 		}
 		if name == "memory_search" && (!strings.Contains(desc, "query") || !strings.Contains(desc, "project_name") || !strings.Contains(desc, "scope=shared")) {
 			t.Error("search needs a standalone quickstart")

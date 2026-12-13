@@ -26,7 +26,11 @@ test("Pi scopes reads to the physical directory or verified checkout", t => {
     toolName, input, content: [{ type: "text", text: JSON.stringify(data) }],
   });
   const folder = { project_name: "gaoco" };
-  assert.match(start().systemPrompt, /"project_name":"gaoco"/);
+  const prompt = start("总结 MemDock 里本项目的所有记忆").systemPrompt;
+  assert.match(prompt, /"project_name":"gaoco"/);
+  assert.match(prompt, /memory_list.*project_only=true.*next_cursor/);
+  assert.equal(blocked({ ...folder, project_only: true, limit: 50 }, "memdock_memory_list"), false);
+  assert.equal(blocked({ project_name: "other" }, "memdock_memory_list"), true);
   assert.equal(blocked(folder), false);
   for (const input of [{ project_id: "prj_a" }, { project_name: "openclaw" }, { knowledge_base_id: "kb_b" }, { scope: "shared" }])
     assert.equal(blocked(input), true);
@@ -37,6 +41,10 @@ test("Pi scopes reads to the physical directory or verified checkout", t => {
   assert.equal(blocked({ ...get, project_id: "prj_b" }, "memdock_memory_get"), true);
   start();
   assert.equal(blocked(get, "memdock_memory_get"), true);
+  const page = JSON.stringify({ memories: [{ id: "mem_a", project_id: "prj_a" }] });
+  hooks.tool_result({ toolName: "memdock_memory_list", input: folder,
+    content: [{ type: "text", text: page + "\nstructuredContent:\n" + page }] });
+  assert.equal(blocked(get, "memdock_memory_get"), false);
   start("查 MemDock 的 pulse 项目");
   assert.equal(blocked({ project_name: "pulse" }), false);
 

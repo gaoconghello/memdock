@@ -411,7 +411,12 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 		args = append(args, cursorUpdatedAt, cursorUpdatedAt, cursorID)
 	}
 	columns += ` ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`
-	args = append(args, limit)
+	// Probe one extra row so a full final page needs no empty follow-up.
+	fetchLimit := limit
+	if paginated {
+		fetchLimit++
+	}
+	args = append(args, fetchLimit)
 	rows, err := a.db.QueryContext(r.Context(), columns, args...)
 	if err != nil {
 		writeError(w, 500, "database error")
@@ -420,7 +425,12 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	items := []map[string]any{}
 	lastUpdatedAt, lastID := "", ""
+	hasMore := false
 	for rows.Next() {
+		if len(items) == limit {
+			hasMore = true
+			break
+		}
 		var id, project, kb, kbName, kbKind, title, summary, bodyOrExcerpt, category, state, created, updated, tagsJSON string
 		if err := rows.Scan(&id, &project, &kb, &kbName, &kbKind, &title, &summary, &bodyOrExcerpt, &category, &state, &created, &updated, &tagsJSON); err != nil {
 			writeError(w, 500, "database error")
@@ -442,7 +452,7 @@ func (a *app) listMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := map[string]any{"memories": items}
-	if paginated && len(items) == limit {
+	if hasMore {
 		response["next_cursor"] = encodeMemoryCursor(lastUpdatedAt, lastID)
 	}
 	writeJSON(w, 200, response)

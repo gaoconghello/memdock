@@ -228,12 +228,13 @@ The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l
 
 ```json
 {
-  "description": "Use memory_search directly. Unless explicitly scoped, use the current Git remote and binding. Only outside Git without a binding use the folder basename as project_name. Never iterate projects or libraries. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
+  "description": "Use memory_list for recent entries and inventories. For a full project overview use project_only=true, limit=50 and follow next_cursor until absent. Use memory_search for specific topics with 1-3 keywords, stopping on a relevant hit (up to 3 sequential attempts per topic). Use memory_get for requested IDs or missing details. Unless explicitly scoped, use the current Git remote and binding. Only outside Git without a binding use the folder basename as project_name. Never iterate projects or libraries. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
     "knowledge_base_list": "direct",
     "memory_search": "direct",
+    "memory_list": "direct",
     "memory_get": "direct"
   }
 }

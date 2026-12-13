@@ -232,12 +232,13 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 
 ```json
 {
-  "description": "查记忆直接用 memory_search。未指定时按当前 Git 远端和目录绑定查询，仅非 Git 且无绑定时用目录名作为 project_name。不得遍历项目或库。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
+  "description": "用户要求查询时按意图选工具。列出、浏览最近记录或总结整个项目用 memory_list。项目全览传 project_only=true、limit=50，沿用范围逐页传 cursor，直到无 next_cursor 才能说已列全。具体主题用 memory_search，先选 1～3 个核心词，命中相关结果即停，未命中才换词，同一主题最多串行搜索 3 次。已知记忆 ID 或摘要不足时用 memory_get。未指定时按当前 Git 远端和目录绑定查询，仅非 Git 且无绑定时用目录名作为 project_name。不得遍历项目或库。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
     "knowledge_base_list": "direct",
     "memory_search": "direct",
+    "memory_list": "direct",
     "memory_get": "direct"
   }
 }
