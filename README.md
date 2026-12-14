@@ -203,7 +203,16 @@ export MEMDOCK_URL=http://192.168.1.10:8080
 export MEMDOCK_URL=https://memdock.example
 ```
 
-Launch the agent with `MEMDOCK_URL` and `MEMDOCK_WRITE_SECRET` set (Secure mode uses the secret for reads and writes). Write scripts require interactive `y` confirmation. Optional overrides: `MEMDOCK_PROJECT_ID`, `MEMDOCK_KNOWLEDGE_BASE_ID`, and `MEMDOCK_REPOSITORY`.
+Launch the agent with `MEMDOCK_URL` and `MEMDOCK_WRITE_SECRET` set (Secure mode uses the secret for reads and writes). Write scripts require interactive `y` confirmation. Project saves can use `MEMDOCK_PROJECT_ID` or `MEMDOCK_REPOSITORY`.
+
+For an explicit shared save, `memory_save` and `POST /api/v1/memories` accept either form without a project ID or Git checkout.
+
+| Target | Example request | Per-call variable for `mem-save.sh` |
+| --- | --- | --- |
+| Sole shared library | `{"scope":"shared","title":"Title","content":"Body"}` | `MEMDOCK_SCOPE=shared` |
+| Specific shared library | `{"knowledge_base_id":"kb_xxx","title":"Title","content":"Body"}` | `MEMDOCK_KNOWLEDGE_BASE_ID=kb_xxx` |
+
+Use `scope:"shared"` without either ID. It returns 404 if no library exists and 409 if multiple libraries exist. In the latter case, use `knowledge_base_list` to confirm the target ID with the user. Project saves, updates and deletes still require a verified project ID.
 
 ## API & Clients
 
@@ -228,7 +237,7 @@ The command writes the user-level `~/.pi/agent/mcp.json` (all projects); add `-l
 
 ```json
 {
-  "description": "Use memory_list for recent entries and inventories. For a full project overview use project_only=true, limit=50 and follow next_cursor until absent. Use memory_search for specific topics with 1-3 keywords, stopping on a relevant hit (up to 3 sequential attempts per topic). Use memory_get for requested IDs or missing details. Unless explicitly scoped, use the current Git remote and binding. Only outside Git without a binding use the folder basename as project_name. Never iterate projects or libraries. Only use scope=shared for explicitly requested public knowledge. Writes require explicit authorization.",
+  "description": "Use memory_list for recent entries and inventories. For a full project overview use project_only=true, limit=50 and follow next_cursor until absent. Use memory_search for specific topics with 1-3 keywords, stopping on a relevant hit (up to 3 sequential attempts per topic). Use memory_get for requested IDs or missing details. Unless explicitly scoped, use the current Git remote and binding. Only outside Git without a binding use the folder basename as project_name. Never iterate projects or libraries. For reads, use scope=shared only for explicitly requested public knowledge. Writes require explicit authorization. For shared saves use scope=shared or knowledge_base_id without a project.",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
@@ -251,7 +260,7 @@ Copy-Item extensions/memdock-directory.ts "$HOME/.pi/agent/extensions/"
 
 Search, list and get accept an existing ID, a `project_name` (exact name or alias), a bound Git `repository`, or an exact `knowledge_base_name` directly. For example, `memory_search({"knowledge_base_name":"ops","query":"openclaw"})` searches only that library. Pass `scope:"shared"` alone as scope only when the user requests all shared libraries. This excludes project data. Never fall back to shared search without authorization.
 
-A project includes shared libraries unless `project_only:true`. A repository plus a bound project ID must agree. Do not combine a project name with other project selectors or a library name with its ID. When a project and library are provided both must exist and only the library is read. Writes still require a verified project ID. Follow `hint` for scope errors and ask the user to choose from `candidates` on 409. Client-side validation can occur before a request reaches the server.
+A project includes shared libraries unless `project_only:true`. A repository plus a bound project ID must agree. Do not combine a project name with other project selectors or a library name with its ID. When a project and library are provided both must exist and only the library is read. Follow `hint` for scope errors and ask the user to choose from `candidates` on 409. Client-side validation can occur before a request reaches the server.
 
 Search and list scripts also accept `MEMDOCK_PROJECT_NAME`, `MEMDOCK_KNOWLEDGE_BASE_NAME` or `MEMDOCK_SCOPE=shared` per invocation. Use curl 7.76+ for `--fail-with-body`.
 

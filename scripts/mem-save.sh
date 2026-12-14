@@ -11,6 +11,37 @@ title=$1
 content=$2
 summary=${MEMDOCK_SUMMARY:-}
 tags_json=$(jq -cn --arg tags "${3:-}" 'if $tags=="" then [] else $tags|split(",") end')
+confirm_save() {
+  printf 'Title: %s\nSummary: %s\nContent:\n%s\nTags: %s\n' "$title" "${summary:-(none)}" "$content" "$tags_json" >&2
+  printf 'Save this memory? Type y to confirm: ' >&2
+  IFS= read -r answer
+  [ "$answer" = y ] || { echo "cancelled" >&2; exit 1; }
+  [ -n "${MEMDOCK_WRITE_SECRET:-}" ] && [ "${#MEMDOCK_WRITE_SECRET}" -ge 32 ] || { echo "set MEMDOCK_WRITE_SECRET (at least 32 bytes)" >&2; exit 1; }
+}
+
+save_memory() {
+  payload=$(jq -nc --arg key "$1" --arg value "$2" --arg title "$title" --arg content "$content" --arg summary "$summary" --argjson tags "$tags_json" \
+    '{($key):$value,title:$title,content:$content,tags:$tags} + (if $summary=="" then {} else {summary:$summary} end)')
+  printf '%s' "$payload" | curl --fail-with-body -sS -H "X-MemDock-Write-Secret: $MEMDOCK_WRITE_SECRET" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/memories"
+}
+
+# A shared save never inspects the checkout or changes local project bindings.
+scope=${MEMDOCK_SCOPE:-}
+kb=${MEMDOCK_KNOWLEDGE_BASE_ID:-}
+if [ -n "$scope" ] || [ -n "$kb" ]; then
+  if [ -n "$scope" ]; then
+    [ "$scope" = shared ] && [ -z "$kb" ] || { echo "use MEMDOCK_SCOPE=shared or MEMDOCK_KNOWLEDGE_BASE_ID, not both" >&2; exit 1; }
+    printf 'Memory target: sole shared library\n' >&2
+    confirm_save
+    save_memory scope shared
+  else
+    printf 'Shared library ID: %s\n' "$kb" >&2
+    confirm_save
+    save_memory knowledge_base_id "$kb"
+  fi
+  exit 0
+fi
+
 memdock_read_only=false
 . "$(dirname "$0")/mem-project.sh"
 if [ "$secure_mode" != true ] && [ -z "$remote" ] && [ -z "$project_id" ]; then
@@ -63,16 +94,8 @@ else
   target_name=$project_name
   target_id='(new project)'
 fi
-printf 'Directory: %s\nTarget project: %s\nProject ID: %s\nMemory target: %s\nTitle: %s\nSummary: %s\nContent:\n%s\nTags: %s\n' "$binding_path" "$target_name" "$target_id" "${MEMDOCK_KNOWLEDGE_BASE_ID:-(current project)}" "$title" "${summary:-(none)}" "$content" "$tags_json" >&2
-if [ -t 0 ]; then
-  printf 'Save this memory? Type y to confirm: ' >&2
-  IFS= read -r answer
-  [ "$answer" = y ] || { echo "cancelled" >&2; exit 1; }
-else
-  echo "explicit confirmation is required" >&2
-  exit 1
-fi
-[ -n "${MEMDOCK_WRITE_SECRET:-}" ] && [ "${#MEMDOCK_WRITE_SECRET}" -ge 32 ] || { echo "set MEMDOCK_WRITE_SECRET (at least 32 bytes)" >&2; exit 1; }
+printf 'Directory: %s\nTarget project: %s\nProject ID: %s\n' "$binding_path" "$target_name" "$target_id" >&2
+confirm_save
 # An existing target has already been verified. Saving must not bind a repository.
 if [ -z "$project_id" ]; then
   resolve_payload=$(jq -nc --arg repository "$remote" --arg name "$project_name" '{repository:$repository,name:$name}')
@@ -85,6 +108,4 @@ if [ -z "${MEMDOCK_PROJECT_ID:-}" ]; then
   mkdir -p "$binding_dir"
   printf '%s' "$project_id" > "$binding_file"
 fi
-kb=${MEMDOCK_KNOWLEDGE_BASE_ID:-}
-payload=$(jq -nc --arg project_id "$project_id" --arg knowledge_base_id "$kb" --arg title "$title" --arg content "$content" --arg summary "$summary" --argjson tags "$tags_json" '{project_id:$project_id,title:$title,content:$content,tags:$tags} + (if $knowledge_base_id=="" then {} else {knowledge_base_id:$knowledge_base_id} end) + (if $summary=="" then {} else {summary:$summary} end)')
-printf '%s' "$payload" | curl -fsS -H "X-MemDock-Write-Secret: $MEMDOCK_WRITE_SECRET" -H 'Content-Type: application/json' -d @- "$MEMDOCK_URL/api/v1/memories"
+save_memory project_id "$project_id"

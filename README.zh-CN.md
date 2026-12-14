@@ -208,7 +208,16 @@ export MEMDOCK_URL=http://192.168.1.10:8080
 export MEMDOCK_URL=https://memdock.example
 ```
 
-启动 Agent 时设置 `MEMDOCK_URL` 和 `MEMDOCK_WRITE_SECRET` 并让子 shell 继承。Secure 模式用该密钥认证所有访问，Private 模式仅用于写入。脚本写入前要求交互输入 `y`。可选变量：`MEMDOCK_PROJECT_ID`、`MEMDOCK_KNOWLEDGE_BASE_ID`、`MEMDOCK_REPOSITORY`。
+启动 Agent 时设置 `MEMDOCK_URL` 和 `MEMDOCK_WRITE_SECRET` 并让子 shell 继承。Secure 模式用该密钥认证所有访问，Private 模式仅用于写入。脚本写入前要求交互输入 `y`。保存项目记忆时可指定 `MEMDOCK_PROJECT_ID` 或 `MEMDOCK_REPOSITORY`。
+
+明确保存到共享库时，`memory_save` 和 `POST /api/v1/memories` 都支持以下两种方式，无需项目 ID 或 Git 仓库。
+
+| 目标 | 请求示例 | `mem-save.sh` 单次环境变量 |
+| --- | --- | --- |
+| 唯一共享库 | `{"scope":"shared","title":"标题","content":"正文"}` | `MEMDOCK_SCOPE=shared` |
+| 指定共享库 | `{"knowledge_base_id":"kb_xxx","title":"标题","content":"正文"}` | `MEMDOCK_KNOWLEDGE_BASE_ID=kb_xxx` |
+
+两种方式任选其一。`scope:"shared"` 不与 ID 混用，未创建共享库时返回 404，有多个库时返回 409，请通过 `knowledge_base_list` 确认目标库 ID。保存项目记忆、更新和删除仍需项目 ID。
 
 ## API 与客户端
 
@@ -232,7 +241,7 @@ pi mcp add memdock --url http://127.0.0.1:8080/mcp
 
 ```json
 {
-  "description": "用户要求查询时按意图选工具。列出、浏览最近记录或总结整个项目用 memory_list。项目全览传 project_only=true、limit=50，沿用范围逐页传 cursor，直到无 next_cursor 才能说已列全。具体主题用 memory_search，先选 1～3 个核心词，命中相关结果即停，未命中才换词，同一主题最多串行搜索 3 次。已知记忆 ID 或摘要不足时用 memory_get。未指定时按当前 Git 远端和目录绑定查询，仅非 Git 且无绑定时用目录名作为 project_name。多远端分别核实，仅忽略明确未绑定项，唯一绑定且无冲突才读取。连接失败只尝试一次 mcp connect，仍失败就停止，不用 Shell 绕过。不得遍历项目或库。只有明确查询公共资料时才单独使用 scope=shared。写入须明确授权。",
+  "description": "用户要求查询时按意图选工具。列出、浏览最近记录或总结整个项目用 memory_list。项目全览传 project_only=true、limit=50，沿用范围逐页传 cursor，直到无 next_cursor 才能说已列全。具体主题用 memory_search，先选 1～3 个核心词，命中相关结果即停，未命中才换词，同一主题最多串行搜索 3 次。已知记忆 ID 或摘要不足时用 memory_get。未指定时按当前 Git 远端和目录绑定查询，仅非 Git 且无绑定时用目录名作为 project_name。多远端分别核实，仅忽略明确未绑定项，唯一绑定且无冲突才读取。连接失败只尝试一次 mcp connect，仍失败就停止，不用 Shell 绕过。不得遍历项目或库。查询时只有明确要求公共资料才单独使用 scope=shared。写入须明确授权。保存到共享库时单独传 scope=shared 或 knowledge_base_id，无需项目。",
   "toolExposure": {
     "project_lookup": "direct",
     "project_list": "direct",
@@ -262,7 +271,7 @@ Copy-Item extensions/memdock-directory.ts "$HOME/.pi/agent/extensions/"
 | 指定共享库 | `{"knowledge_base_name":"运维","query":"openclaw 登录"}` |
 | 明确查询全部共享库 | `{"scope":"shared","query":"openclaw 登录"}` |
 
-项目默认包含共享库。原有 `project_id`、`knowledge_base_id` 仍可用。仓库可与项目 ID 同传校验，项目名称与 ID 或仓库互斥。库名与库 ID 二选一。项目与库同时提供时两者均须匹配，结果仅限该库。`project_only:true` 不能与库混用。`scope:"shared"` 不包含项目记录，禁止与其他范围组合。没有范围时不执行检索。写入仍需项目 ID。
+项目默认包含共享库。原有 `project_id`、`knowledge_base_id` 仍可用。仓库可与项目 ID 同传校验，项目名称与 ID 或仓库互斥。库名与库 ID 二选一。项目与库同时提供时两者均须匹配，结果仅限该库。`project_only:true` 不能与库混用。`scope:"shared"` 不包含项目记录，禁止与其他范围组合。没有范围时不执行检索。
 
 定位失败时检查 `code` 和 `hint`，重名时根据 409 的 `candidates` 请用户选 ID。部分客户端会在发出请求前自行校验参数，此时服务端无法返回提示。目录名无匹配时询问用户，不自动改查共享库。
 

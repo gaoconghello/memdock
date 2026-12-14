@@ -220,7 +220,52 @@ func TestMCPStandaloneLibraryScope(t *testing.T) {
 	if _, err := callMCPToolResult(t, a, "memory_get", `{"project_id":"`+p+`","project_only":true,"id":"in-scope"}`); err == nil {
 		t.Fatal("project-only read leaked shared content")
 	}
-	if _, err := callMCPToolResult(t, a, "memory_save", `{"knowledge_base_id":"`+kb+`","title":"x","content":"y"}`); err == nil {
-		t.Fatal("library-only write allowed")
+	saved, err := callMCPToolResult(t, a, "memory_save", `{"knowledge_base_id":"`+kb+`","title":"x","content":"y"}`)
+	if err != nil || string(saved["knowledge_base_id"]) != `"`+kb+`"` || string(saved["project_id"]) != `""` {
+		t.Fatalf("explicit shared library: %s %v", saved, err)
 	}
+}
+
+func TestMCPSharedSaveWithoutProject(t *testing.T) {
+	a := newMCPTestApp(t)
+	kb := createSharedKnowledgeBase(t, a, "经验")
+	for _, target := range []string{`"scope":"shared"`, `"knowledge_base_id":"` + kb + `"`} {
+		saved, err := callMCPToolResult(t, a, "memory_save", `{`+target+`,"title":"x","content":"shared body"}`)
+		if err != nil || string(saved["knowledge_base_id"]) != `"`+kb+`"` || string(saved["project_id"]) != `""` {
+			t.Fatalf("%s: %s %v", target, saved, err)
+		}
+		got, err := callMCPToolResult(t, a, "memory_get", `{"scope":"shared","id":`+string(saved["id"])+`}`)
+		if err != nil || string(got["content"]) != `"shared body"` {
+			t.Fatalf("read saved memory: %s %v", got, err)
+		}
+	}
+	var projects, shared int
+	err := a.db.QueryRow(`SELECT (SELECT count(*) FROM projects), count(*) FROM memories WHERE project_id IS NULL AND knowledge_base_id=?`, kb).Scan(&projects, &shared)
+	if err != nil || projects != 0 || shared != 2 {
+		t.Fatalf("projects=%d shared=%d err=%v", projects, shared, err)
+	}
+}
+
+func TestMCPSharedSaveSchema(t *testing.T) {
+	for _, tool := range mcpTools() {
+		if tool["name"] != "memory_save" {
+			continue
+		}
+		schema := tool["inputSchema"].(map[string]any)
+		fields := schema["properties"].(map[string]any)
+		if strings.Join(schema["required"].([]string), ",") != "title,content" {
+			t.Fatalf("unexpected required fields: %v", schema["required"])
+		}
+		targets := map[string]bool{}
+		for _, choice := range schema["anyOf"].([]map[string]any) {
+			targets[strings.Join(choice["required"].([]string), ",")] = true
+		}
+		for _, key := range []string{"scope", "knowledge_base_id", "project_id"} {
+			if fields[key] == nil || !targets[key] {
+				t.Errorf("missing save target %s", key)
+			}
+		}
+		return
+	}
+	t.Fatal("missing memory_save")
 }

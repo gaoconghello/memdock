@@ -673,11 +673,23 @@ const (
 type createMemoryRequest struct {
 	ProjectID       string   `json:"project_id"`
 	KnowledgeBaseID string   `json:"knowledge_base_id"`
+	Scope           string   `json:"scope,omitempty"`
 	Title           string   `json:"title"`
 	Content         string   `json:"content"`
 	Summary         string   `json:"summary"`
 	Category        string   `json:"category"`
 	Tags            []string `json:"tags"`
+}
+
+func validateSaveTarget(projectID, kbID, scope string) error {
+	if scope != "" {
+		if scope != "shared" || projectID != "" || kbID != "" {
+			return errors.New("use scope=shared alone, without project_id or knowledge_base_id")
+		}
+	} else if strings.TrimSpace(projectID) == "" && strings.TrimSpace(kbID) == "" {
+		return errors.New("provide project_id, knowledge_base_id or scope=shared")
+	}
+	return nil
 }
 
 func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
@@ -699,11 +711,11 @@ func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, fmt.Sprintf("summary must be <= %d bytes", maxMemorySummaryBytes))
 		return
 	}
-	if req.ProjectID == "" {
-		writeError(w, 400, "project_id is required")
+	if err := validateSaveTarget(req.ProjectID, req.KnowledgeBaseID, req.Scope); err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
-	if !a.projectExists(w, r, req.ProjectID) {
+	if req.ProjectID != "" && !a.projectExists(w, r, req.ProjectID) {
 		return
 	}
 	ctx := r.Context()
@@ -720,18 +732,33 @@ func (a *app) createMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	id := makeID("mem")
-	var projectValue, kbValue any
-	if kbID == "" {
-		projectValue = req.ProjectID
-	} else {
-		kbValue = kbID
-	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeError(w, 500, "database error")
 		return
 	}
 	defer tx.Rollback()
+	if req.Scope == "shared" {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MIN(id), '') FROM knowledge_bases`).Scan(&count, &kbID); err != nil {
+			writeError(w, 500, "database error")
+			return
+		}
+		if count == 0 {
+			libraryNotFound(w)
+			return
+		}
+		if count > 1 {
+			writeAPIHint(w, 409, "AMBIGUOUS_LIBRARY", "multiple shared libraries", "Use knowledge_base_list and ask the user to choose a knowledge_base_id instead of scope=shared.")
+			return
+		}
+	}
+	var projectValue, kbValue any
+	if kbID == "" {
+		projectValue = req.ProjectID
+	} else {
+		kbValue = kbID
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memories(id,project_id,knowledge_base_id,title,content,summary,category,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, projectValue, kbValue, req.Title, req.Content, req.Summary, req.Category, now, now); err != nil {
 		writeError(w, 500, "could not save memory")
 		return

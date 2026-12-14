@@ -9,10 +9,10 @@ description: Save a user-requested memory to MemDock after explicit confirmation
 
 1. 提取用户指定的内容并拟定标题、正文和一两句概要（可选）；概要由 Agent 编写，服务端不调用模型生成。每条围绕一个主题，标题包含业务对象与事项，概要写结论，正文保留适用范围、依据和已核实的关键代码位置。标签尽量包含业务词与技术标识符。内容不明确时先询问，不要自行保存整个对话。
 2. 可根据内容建议标签，调用 `scripts/mem-save.sh TITLE CONTENT [TAGS_CSV]`。需要写入概要时为该次调用设置 `MEMDOCK_SUMMARY`（不超过 500 字节）；未设置则不保存概要。需在交互终端输入 `y` 后写入。直接调用 MCP `memory_save` 时，可将概要作为可选 `summary` 参数传入。
-3. “保存到 MemDock”表示使用 MemDock 服务，默认保存为当前项目记忆。只有用户明确指定目标项目，例如“保存到 memdock 项目”，才按显式项目选择处理。仅在用户明确指定共享库时设置 `MEMDOCK_KNOWLEDGE_BASE_ID`。仅在明确指定时设置 `MEMDOCK_PROJECT_ID` 选择项目。
+3. “保存到 MemDock”默认保存为当前项目记忆。用户明确要求“保存到共享库”时，直接按下方共享库流程保存，跳过项目识别、创建和绑定，无需询问项目 ID。只有用户明确指定目标项目，例如“保存到 memdock 项目”，才按显式项目选择处理。
 4. 报告服务返回结果。不要在日志或回复中输出访问凭据。
 
-## 确定目标项目
+## 确定目标项目（仅项目记忆）
 
 “保存到 MemDock”的含义与目录是否有 Git 无关。先确定用户的实际项目目录，再按以下顺序识别目标：
 
@@ -27,11 +27,10 @@ Secure 模式下，脚本需要先有可查到的项目。首次新建可在用�
 
 ## 保存到共享库
 
-用户给出共享库名称（例如 `shared`）时，调用 MCP 的 `knowledge_base_list`，或用脚本所配置的 MemDock 服务请求 `GET /api/v1/knowledge-bases`。按 `name` 精确匹配并取返回的 `id`。有多个同名库时请用户选择，找不到时先报告并请用户确认目标。
+共享保存不传 `project_id`，不调用 `project_lookup` 或 `project_resolve`。以下范围参数只用于本次调用。
 
-用户要求同时保存为项目记忆和共享记忆时，先识别项目并查到共享库 ID，再分别写入：
+- 只说“保存到共享库”时，直接调用 `memory_save({"scope":"shared","title":"标题","content":"正文"})`，脚本设置 `MEMDOCK_SCOPE=shared`。服务端选择唯一共享库。没有库时报告未找到，存在多个库时用 `knowledge_base_list` 列出候选，请用户选择后改传库 ID。不要自动创建库或改存项目。
+- 已给出共享库 ID 时，直接传 `knowledge_base_id`，脚本设置 `MEMDOCK_KNOWLEDGE_BASE_ID`，省略 `scope`。
+- 给出具体库名时，调用 `knowledge_base_list` 或 `GET /api/v1/knowledge-bases`，按名称精确匹配后使用库 ID。重名或找不到时请用户确认目标。
 
-- 项目记忆：脚本取消设置 `MEMDOCK_KNOWLEDGE_BASE_ID`，MCP 调用省略 `knowledge_base_id`。
-- 共享记忆：脚本仅为该次调用设置 `MEMDOCK_KNOWLEDGE_BASE_ID`，MCP 调用传入查到的 `knowledge_base_id`。两次 MCP 调用均传入已核实的 `project_id`。
-
-沿用各入口的写入确认流程，分别报告两次保存的结果。若只有一次成功，指出已保存的目标以及失败的目标。
+用户要求同时保存为项目记忆和共享记忆时，分别确认、写入并报告两次结果。仅项目保存需要核实项目 ID，并且要取消设置 `MEMDOCK_SCOPE` 和 `MEMDOCK_KNOWLEDGE_BASE_ID`。若只有一次成功，指出已保存的目标以及失败的目标。

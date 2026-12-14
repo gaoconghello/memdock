@@ -462,6 +462,36 @@ func TestProjectAndSharedMemoryScopes(t *testing.T) {
 	}
 }
 
+func TestSharedSaveRejectsInvalidTargets(t *testing.T) {
+	a := managementApp(t)
+	check := func(target string, authorized bool, status int, code string) {
+		t.Helper()
+		body := `{"title":"test","content":"body"` + target + `}`
+		w := callManagement(t, a, http.MethodPost, "/api/v1/memories", body, a.createMemory, authorized)
+		if w.Code != status || !strings.Contains(w.Body.String(), code) {
+			t.Errorf("%s: got %d %s, want %d %s", target, w.Code, w.Body, status, code)
+		}
+	}
+	const scope = `,"scope":"shared"`
+	check(scope, true, 404, "LIBRARY_NOT_FOUND")
+	kb := createSharedKnowledgeBase(t, a, "one")
+	id := `,"knowledge_base_id":"` + kb + `"`
+	check(scope, false, 401, "")
+	check(id, false, 401, "")
+	check("", true, 400, "project_id")
+	check(`,"scope":"unknown"`, true, 400, "scope")
+	check(scope+id, true, 400, "scope")
+	check(scope+`,"project_id":"p"`, true, 400, "scope")
+	check(`,"knowledge_base_id":"missing"`, true, 404, "LIBRARY_NOT_FOUND")
+	check(id+`,"project_id":"missing"`, true, 404, "PROJECT_NOT_FOUND")
+	createSharedKnowledgeBase(t, a, "two")
+	check(scope, true, 409, "AMBIGUOUS_LIBRARY")
+	var count int
+	if err := a.db.QueryRow(`SELECT count(*) FROM memories`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected writes: count=%d err=%v", count, err)
+	}
+}
+
 func TestMemoryOwnershipIsMutuallyExclusive(t *testing.T) {
 	a := managementApp(t)
 	project := createManagementProject(t, a, "ownership")
